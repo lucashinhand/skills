@@ -28,7 +28,7 @@ def run(binary, prompt, timeout):
             attributes = termios.tcgetattr(0)
             attributes[3] &= ~termios.ECHO
             termios.tcsetattr(0, termios.TCSANOW, attributes)
-            os.execv(binary, [binary, "--cloud", prompt])
+            os.execv(binary, [binary, "--permission-mode", "auto", "--cloud", prompt])
         finally:
             os._exit(127)
     output, deadline = b"", time.monotonic() + timeout
