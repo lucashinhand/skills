@@ -10,7 +10,7 @@ SUCCESS = """
 import os, sys
 if not os.isatty(1):
     sys.exit("To start a new cloud session, run from a TTY.")
-assert sys.argv[1:] == ["--cloud", "do the thing"], sys.argv
+assert sys.argv[1:] == ["--permission-mode", "auto", "--cloud", "do the thing"], sys.argv
 print("Created cloud session: Ship PR")
 print("View: https://claude.ai/code/session_Abc123?from=cli")
 """

@@ -85,7 +85,9 @@ launching session's interactive model or effort.
 
 Launch with `python3 <physical-skill-directory>/scripts/launch_cloud.py "<prompt>"`
 from the verified checkout. It allocates the terminal Anthropic requires for
-creating a cloud session and prints `{ok, session_id, url}`. `launched: false` is
+creating a cloud session and prints `{ok, session_id, url}`. The session starts in
+auto permission mode; `--permission-mode` must precede `--cloud`, which takes the
+next argument as its description. `launched: false` is
 a non-launch and safe to retry; `launched: "unknown"` may have started a session,
 so reconcile it and never relaunch. Then `bind` the returned `session_id`.
 
