@@ -127,6 +127,10 @@ def run(repo, plan, base, head, author, context=None, state_root=None, run_revie
         else:
             state.update(status="unavailable", reason=errors[-1])
             write_json(state_file, state)
+            # The human's go-ahead may only cover the scope that was submitted.
+            assert_checkout(repo, head_sha)
+            if plan.read_bytes() != plan_bytes:
+                raise RuntimeError("Approved plan changed during review; rerun on the current plan.")
             return {**scope, "status": "needs_human", "pass": state["passes"],
                     "reason": f"Reviewer unavailable twice ({'; '.join(errors)}). Ask Lucas: his explicit go-ahead on this scope waives review.",
                     "artefacts": str(artefacts)}

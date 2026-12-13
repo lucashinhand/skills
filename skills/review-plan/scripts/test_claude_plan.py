@@ -155,6 +155,16 @@ class ClaudePlanTests(unittest.TestCase):
         result = self.run_hook()
         self.assertIn("models.toml is unreadable", result["systemMessage"])
 
+    def test_plan_changed_during_unavailable_review_gets_no_waiver(self):
+        self.results = [RuntimeError("Reviewer tool denial")]
+        self.run_hook()
+        def changing(repo, snapshot, context, session, timeout=None):
+            self.plan.write_text("# Changed meanwhile\n")
+            raise RuntimeError("Reviewer tool denial")
+        result = claude_plan.process({**self.event, "tool_use_id": "tool-2"}, self.skill, changing)
+        self.assertEqual(result["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIn("plan changed meanwhile", result["systemMessage"])
+
     def test_missing_plan_file_names_the_path_and_guesses_nothing(self):
         gone = self.repo / "gone" / "teleported-plan.md"
         with self.assertRaisesRegex(ValueError, "does not exist on this machine"):

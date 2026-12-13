@@ -134,6 +134,13 @@ class ImplementationReviewTests(unittest.TestCase):
         self.assertEqual((result["verdict"], result["pass"]), ("LGTM", 2))
         self.assertEqual([call[4] for call in self.calls], [None, "review-session", None])
 
+    def test_plan_changed_during_unavailable_review_is_not_handed_over(self):
+        def changing(*args):
+            self.plan.write_text("A different plan")
+            raise RuntimeError("tool denial")
+        with self.assertRaisesRegex(RuntimeError, "plan changed"):
+            self.run_review(reviewer=changing)
+
     def test_unavailable_twice_needs_human_without_consuming_a_pass(self):
         self.verdicts = [RuntimeError("tool denial"), RuntimeError("timed out")]
         result = self.run_review()

@@ -293,5 +293,24 @@ class TruncatedFileReadTests(unittest.TestCase):
         self.assertEqual(transport.tool_failure([{"text": body}]), "Reviewer tool denial; review unavailable.")
 
 
+class MaterialFailureTests(unittest.TestCase):
+    """Implementation review, 14 Dec: missing executables and timeouts are material."""
+
+    def test_missing_executable_is_unavailable(self):
+        item = {"type": "command_execution", "status": "failed", "exit_code": 127, "aggregated_output": "zsh:1: command not found: lat"}
+        self.assertEqual(transport.classify(item), "Reviewer tool unavailable")
+        self.assertEqual(transport.tool_failure([{"text": json.dumps({"exit_code": 127, "output": "command not found"})}]),
+                         "Reviewer tool unavailable; review unavailable.")
+
+    def test_mcp_timeout_is_unavailable(self):
+        item = {"type": "mcp_tool_call", "status": "failed", "error": {"message": "request timed out"}}
+        self.assertEqual(transport.classify(item), "Reviewer tool timed out")
+
+    def test_unexplained_mcp_failure_refuses_lgtm_only(self):
+        item = {"type": "mcp_tool_call", "status": "failed", "error": None,
+                "result": {"content": [{"type": "text", "text": "Internal error"}]}}
+        self.assertEqual(transport.classify(item), "unexplained")
+
+
 if __name__ == "__main__":
     unittest.main()
