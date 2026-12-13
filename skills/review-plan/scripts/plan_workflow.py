@@ -174,9 +174,9 @@ INVOCATION_SECONDS = 540
 LEGACY_STATUS = {"failed": "unavailable", "paused": "breaker"}
 
 
-def reset_command(skill, slug, native_path):
+def reset_command(skill, repo, slug, native_path):
     identity = f"--claude-plan {native_path}" if native_path else f"--codex-slug {slug}"
-    return f'python3 {skill.resolve() / "scripts" / "plan_workflow.py"} reset {identity} --reason "<why>"'
+    return f'python3 {skill.resolve() / "scripts" / "plan_workflow.py"} reset {identity} --repo {repo} --reason "<why>"'
 
 
 def waiver(message, native):
@@ -225,7 +225,7 @@ def review_plan(repo, slug, text, plan, context, turn, skill, run_review, review
             return {}
         if context and status not in ("changes_needed", "unavailable"):
             return {}
-        reset_hint = f"For a fresh budget, Lucas can ask for a reset (in Plan Mode he runs it himself with `!`):\n{reset_command(skill, slug, native_path)}"
+        reset_hint = f"For a fresh budget, Lucas can ask for a reset (in Plan Mode he runs it himself with `!`):\n{reset_command(skill, repo, slug, native_path)}"
         if plan:
             if not state:
                 state = {"plan_name": f"{slug}.md", "passes": 0}
@@ -251,7 +251,9 @@ def review_plan(repo, slug, text, plan, context, turn, skill, run_review, review
                 return approved_response(f"Unchanged reviewed plan. Current file matches reviewed snapshot. Await explicit human approval.\n{evidence_message(state, path, state_file)}", native)
             if unchanged and status == "changes_needed":
                 return warning("Plan unchanged: revise it or provide <plan_review_context>pushback/context</plan_review_context>.")
-            if unchanged and status == "unavailable" and state.get("unavailable_attempts", 0) >= 2:
+            # The text hash ignores line endings; a waiver must cover these exact bytes.
+            same_bytes = state.get("submitted_plan_sha256") == hashlib.sha256(exported).hexdigest()
+            if unchanged and same_bytes and status == "unavailable" and state.get("unavailable_attempts", 0) >= 2:
                 return waiver(f"⚠️ {reviewer_name} review unavailable: {state.get('unavailable_reason')}. Approving this plan waives review.\n{evidence_message(state, path, state_file)}", native)
             if not unchanged:
                 state["unavailable_attempts"] = 0
@@ -371,7 +373,7 @@ def review_plan(repo, slug, text, plan, context, turn, skill, run_review, review
         }
 
 
-def reset(repo, slug, reason, skill=SKILL):
+def reset(repo, slug, reason, skill=SKILL, native=None):
     """Start a new review budget for one plan on Lucas's explicit request (#632)."""
     state_dir = skill.resolve() / ".state" / digest(str(repo) + "\0" + slug)[:24]
     state_file = state_dir / "review.json"
@@ -383,6 +385,12 @@ def reset(repo, slug, reason, skill=SKILL):
         except BlockingIOError:
             raise ValueError("A review of this plan is running; reset refused.") from None
         state = json.loads(state_file.read_text())
+        # Claude and Codex plans share one key space; the recorded reviewer tells them apart.
+        reviewers = {json.loads(path.read_text()).get("reviewer") for path in state_dir.glob("pass-*/review.json")} - {None}
+        expected = "Codex" if native else "Claude"
+        if native is not None and reviewers and expected not in reviewers:
+            raise ValueError(f"{slug!r} is a {'Codex' if native else 'Claude'}-authored plan here; use "
+                             f"{'--codex-slug' if native else '--claude-plan'} instead. Nothing reset.")
         now = datetime.now(timezone.utc)
         atomic_write(state_dir / f"review-before-reset-{now.strftime('%Y%m%dT%H%M%SZ')}.json", state_file.read_bytes())
         previous = {"status": state.get("status"), "passes": state.get("passes")}
@@ -412,7 +420,8 @@ def main():
         return
     if args.command == "reset":
         try:
-            print(reset(transport.repository_root(args.repo), args.claude_plan.stem if args.claude_plan else args.codex_slug, args.reason))
+            print(reset(transport.repository_root(args.repo), args.claude_plan.stem if args.claude_plan else args.codex_slug, args.reason,
+                        native=bool(args.claude_plan)))
         except ValueError as error:
             raise SystemExit(str(error))
         return

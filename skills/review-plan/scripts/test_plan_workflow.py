@@ -206,6 +206,7 @@ class PlanWorkflowTests(unittest.TestCase):
         self.assertNotIn("continue", result)
         self.assertIn("Approving this plan waives review", result["systemMessage"])
         self.assertIn("reset --codex-slug plan-one", result["systemMessage"])
+        self.assertIn(f"--repo {self.repo}", result["systemMessage"])
         self.assertEqual(self.state()["status"], "breaker")
         self.assertTrue(self.calls[0][1].exists())
         fourth = self.run_hook(self.event("# Plan\nFourth revision", turn="4"))
@@ -415,6 +416,14 @@ class PlanWorkflowTests(unittest.TestCase):
         self.assertIsNone(self.calls[3][3])
         record = json.loads((self.calls[3][1].parent / "review.json").read_text())
         self.assertEqual((record["budget"], record["pass"]), (2, 1))
+
+    def test_reset_refuses_the_wrong_identity_type(self):
+        self.run_hook(self.event())
+        with self.assertRaisesRegex(ValueError, "Codex-authored plan here; use --codex-slug"):
+            workflow.reset(self.repo, "plan-one", "Lucas asked", self.skill, native=True)
+        self.assertEqual(self.state()["status"], "reviewed")
+        workflow.reset(self.repo, "plan-one", "Lucas asked", self.skill, native=False)
+        self.assertEqual(self.state()["status"], "reset")
 
     def test_reset_invalidates_stale_approval(self):
         self.run_hook(self.event())

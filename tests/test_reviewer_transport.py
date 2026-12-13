@@ -305,6 +305,9 @@ class MaterialFailureTests(unittest.TestCase):
     def test_mcp_timeout_is_unavailable(self):
         item = {"type": "mcp_tool_call", "status": "failed", "error": {"message": "request timed out"}}
         self.assertEqual(transport.classify(item), "Reviewer tool timed out")
+        nested = {"isError": True, "content": [{"type": "text", "text": "MCP request timed out after 60s"}]}
+        self.assertEqual(transport.tool_failure([{"text": json.dumps(nested)}]),
+                         "Reviewer tool timed out; review unavailable.")
 
     def test_unexplained_mcp_failure_refuses_lgtm_only(self):
         item = {"type": "mcp_tool_call", "status": "failed", "error": None,

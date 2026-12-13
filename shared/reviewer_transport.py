@@ -153,6 +153,8 @@ def tool_failure(blocks):
         mcp_error = "".join(item.get("text", "") for item in result.get("content") or []) if result.get("isError") else ""
         if REFUSAL.search(first_line(mcp_error)):
             return "Reviewer tool failed; review unavailable."
+        if TIMED_OUT.search(mcp_error):
+            return "Reviewer tool timed out; review unavailable."
         denied_command = result.get("exit_code") not in (0, None) and ERRNO_DENIAL.search(str(result.get("output", "")))
         if denied_command:
             return "Reviewer tool denial; review unavailable."

@@ -165,6 +165,16 @@ class ClaudePlanTests(unittest.TestCase):
         self.assertEqual(result["hookSpecificOutput"]["permissionDecision"], "deny")
         self.assertIn("plan changed meanwhile", result["systemMessage"])
 
+    def test_line_ending_change_does_not_reuse_an_unavailable_waiver(self):
+        self.results = [RuntimeError("denied"), RuntimeError("denied"), RuntimeError("denied")]
+        self.plan.write_bytes(b"# Plan\nLine\n")
+        self.run_hook()
+        self.run_hook({**self.event, "tool_use_id": "tool-2"})
+        self.plan.write_bytes(b"# Plan\r\nLine\r\n")
+        result = self.run_hook({**self.event, "tool_use_id": "tool-3"})
+        self.assertEqual(len(self.calls), 3, "changed bytes must be reviewed, not waived from old evidence")
+        self.assertEqual(result["hookSpecificOutput"]["permissionDecision"], "ask")
+
     def test_missing_plan_file_names_the_path_and_guesses_nothing(self):
         gone = self.repo / "gone" / "teleported-plan.md"
         with self.assertRaisesRegex(ValueError, "does not exist on this machine"):
