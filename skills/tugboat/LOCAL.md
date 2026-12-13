@@ -9,8 +9,10 @@ the human and performs final review. This workflow never merges.
 For planned work, invoke the installed `review-impl` runner with the exact
 approved plan file and explicit base/head. Claude-authored work uses Codex;
 Codex-authored work uses Claude. Keep the plan as the whole review brief.
-Fix or explicitly rebut findings. An unavailable or failed reviewer pauses
-shipping; never auto-skip. This replaces the codex-companion invocation, while
+Run its three-pass loop: fix, rebut or ticket (a new `needs-triage` issue)
+each finding, then rerun on the new head with `--context`. `needs_human` (budget
+spent or reviewer unavailable) pauses shipping until Lucas's explicit go-ahead
+on that scope, which waives the review; never auto-skip. This replaces the codex-companion invocation, while
 preserving its adversarial method. Unplanned work skips with an explicit reason;
 never reconstruct or select a plan by listing a directory.
 

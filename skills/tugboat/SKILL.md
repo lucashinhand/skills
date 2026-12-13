@@ -9,7 +9,7 @@ End-to-end PR lifecycle: create, review, approve. A tug escorts the ship in; the
 
 ## Repository bindings
 
-Read the consuming repository's agent instructions and `.claude/github.md` explicitly in both harnesses. The repository supplies its nitpick destination and GitHub policy; do not assume an issue number. Resolve scripts relative to this skill's physical installed directory, never a hard-coded `.claude/skills` path: `<physical-skill-directory>` in the linked files means `${CLAUDE_SKILL_DIR}` (in Codex, the directory containing this SKILL.md). Use the verified checkout as the working directory.
+Read the consuming repository's agent instructions and `.claude/github.md` explicitly in both harnesses. The repository supplies its GitHub policy; deferred findings become new `needs-triage` issues, never comments on a long-lived backlog issue. Resolve scripts relative to this skill's physical installed directory, never a hard-coded `.claude/skills` path: `<physical-skill-directory>` in the linked files means `${CLAUDE_SKILL_DIR}` (in Codex, the directory containing this SKILL.md). Use the verified checkout as the working directory.
 
 <!-- TODO: revisit repository bindings and permission setup with a setup script. -->
 

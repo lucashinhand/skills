@@ -4,14 +4,15 @@ import argparse
 import fcntl
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from uuid import uuid4
+
+import reviewer_transport as transport
 
 SKILL = Path(__file__).resolve().parent.parent
 MAX_PASSES = 3
@@ -36,17 +37,7 @@ def extract(pattern, text):
     return matches[0].strip() if len(matches) == 1 and matches[0].strip() else None
 
 
-def reviewer_command(plan, context, session):
-    binary = shutil.which("claude")
-    if not binary:
-        raise RuntimeError("Claude CLI is unavailable; no reviewer fallback was used.")
-    # Safe mode preserves subscription auth but disables user/project customisations.
-    forbidden = (
-        "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
-        "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
-    )
-    if any(os.environ.get(key) for key in forbidden):
-        raise RuntimeError("An API/provider auth override is set; subscription-only review paused.")
+def review(repo, plan, context, session, timeout=transport.ATTEMPT_SECONDS):
     prompt = (
         "You are the independent reviewer subprocess in the automatic plan-review workflow. "
         "The parent owns evidence persistence and user-facing status reporting. "
@@ -59,39 +50,8 @@ def reviewer_command(plan, context, session):
     )
     if context:
         prompt += f" Before reassessing, read the author's response at {context}."
-    command = [
-        binary, "-p", prompt, "--model", "claude-opus-5-5", "--effort", "xhigh",
-        "--safe-mode", "--restricted", "--disable-slash-commands",
-        "--tools", "Read,Glob,Grep", "--allowedTools", "Read,Glob,Grep",
-        "--permission-mode", "plan", "--permission-prompts", "none",
-        "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
-        "--output-format", "json", "--add-dir", str(SKILL),
-    ]
-    if session:
-        command.extend(["--resume", session])
-    return command
-
-
-def review(repo, plan, context, session):
-    result = subprocess.run(
-        reviewer_command(plan, context, session), cwd=repo,
-        capture_output=True, encoding="utf-8", timeout=900,
-    )
-    if result.returncode:
-        raise RuntimeError(f"Claude reviewer exited {result.returncode}; no approval recorded.")
-    try:
-        payload = json.loads(result.stdout)
-    except json.JSONDecodeError as error:
-        raise RuntimeError("Claude returned invalid JSON; no approval recorded.") from error
-    if payload.get("is_error"):
-        raise RuntimeError("Claude reported an invocation failure; no approval recorded.")
-    verdict = payload.get("result", "").strip()
-    found = re.findall(r"^Verdict: (LGTM|CHANGES NEEDED)\s*$", verdict, re.MULTILINE)
-    if len(found) != 1 or not payload.get("session_id"):
-        raise RuntimeError("Claude returned no unambiguous verdict/session; review paused.")
-    if payload.get("permission_denials"):
-        raise RuntimeError("Reviewer hit a tool permission denial; review requires human attention.")
-    return found[0], verdict, payload["session_id"]
+    feedback, session = transport.run_claude(repo, prompt, session, "review.claude", [SKILL], timeout=timeout)
+    return transport.verdict_of(feedback), feedback, session
 
 
 def warning(message):
@@ -179,7 +139,6 @@ def process(event, skill=SKILL, run_review=review):
     cwd = event.get("cwd")
     if not all(isinstance(value, str) and value for value in (session, turn, cwd)):
         return warning("Plan export paused: missing session, turn or working directory.")
-    repo = Path(cwd).resolve()
     text = event.get("last_assistant_message")
     if event.get("transcript_path"):
         try:
@@ -199,25 +158,74 @@ def process(event, skill=SKILL, run_review=review):
     slug = extract(SLUG, text)
     if not slug or len(slug) > 80:
         return warning("Plan export paused: include one stable <!-- plan-slug: descriptive-unique-slug --> marker in the proposal or context reply.")
+    # Anchor to the checkout, never the session's drifting working directory (#767).
+    try:
+        repo = transport.repository_root(cwd)
+    except ValueError as error:
+        return warning(f"Plan export paused: {error}")
     return process_plan(repo, slug, text, plan, context, turn, skill, run_review)
 
 
-def process_plan(repo, slug, text, plan, context, turn, skill, run_review, reviewer_name="Claude", native=False, native_path=None):
+# A PreToolUse hook that times out falls through to approval, so one invocation
+# must finish inside the default 600-second hook limit.
+INVOCATION_SECONDS = 540
+# failed/paused were terminal locks before reviews became evidence; read them as
+# their non-locking successors.
+LEGACY_STATUS = {"failed": "unavailable", "paused": "breaker"}
+
+
+def reset_command(skill, slug, native_path):
+    identity = f"--claude-plan {native_path}" if native_path else f"--codex-slug {slug}"
+    return f'python3 {skill.resolve() / "scripts" / "plan_workflow.py"} reset {identity} --reason "<why>"'
+
+
+def waiver(message, native):
+    """Hand the outcome to the human's approval; approving it waives review."""
+    if native:
+        return {"review_approved": True, "systemMessage": message}
+    return {"systemMessage": message}
+
+
+def write_attempt(attempt_dir, attempt, state_file, state):
+    atomic_write(attempt_dir / "review.json", json.dumps(attempt, indent=2) + "\n")
+    atomic_write(state_file, json.dumps(state, indent=2) + "\n")
+
+
+def process_plan(repo, slug, text, plan, context, turn, skill, run_review, reviewer_name="Claude", native=False, native_path=None, started=None):
+    result = review_plan(repo, slug, text, plan, context, turn, skill, run_review, reviewer_name, native, native_path,
+                         time.monotonic() if started is None else started)
+    try:
+        note = None if transport.load_models(repo)[1] else transport.DEFAULTS_NOTE
+    except ValueError as error:
+        note = f"⚠️ .agents/models.toml is unreadable ({error}); reviews use the default models until it is fixed."
+    if result and note:
+        for key in ("reason", "systemMessage", "stopReason"):
+            if key in result:
+                result[key] += "\n" + note
+    return result
+
+
+def review_plan(repo, slug, text, plan, context, turn, skill, run_review, reviewer_name, native, native_path, started):
     key = digest(str(repo) + "\0" + slug)[:24]
     state_dir = skill.resolve() / ".state" / key
     state_dir.mkdir(parents=True, exist_ok=True)
-    # Serialise a plan across author sessions, including duplicate hook delivery.
+    # Serialise a plan across author sessions, including duplicate hook delivery,
+    # without ever waiting: a second hook queued behind a review would outlive its timeout.
     with (state_dir / "lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            message = "A review of this plan is already running; submit it again when it finishes. No pass used."
+            return {"systemMessage": message} if native else warning(message)
         state_file = state_dir / "review.json"
         state = json.loads(state_file.read_text()) if state_file.exists() else {}
+        status = LEGACY_STATUS.get(state.get("status"), state.get("status"))
         output_hash = digest(text)
-        if not native and state.get("last_turn") == turn and state.get("last_output_hash") == output_hash:
+        if not native and status != "unavailable" and state.get("last_turn") == turn and state.get("last_output_hash") == output_hash:
             return {}
-        if state.get("status") in ("failed", "paused", "stale"):
-            return warning(f"Plan review is {state['status']}; human intervention required. State: {state_file}")
-        if context and state.get("status") != "changes_needed":
+        if context and status not in ("changes_needed", "unavailable"):
             return {}
+        reset_hint = f"For a fresh budget, Lucas can ask for a reset (in Plan Mode he runs it himself with `!`):\n{reset_command(skill, slug, native_path)}"
         if plan:
             if not state:
                 state = {"plan_name": f"{slug}.md", "passes": 0}
@@ -236,25 +244,35 @@ def process_plan(repo, slug, text, plan, context, turn, skill, run_review, revie
             # meaning while the submitted/approved hashes cover exact bytes.
             legacy_text = plan.replace("\r\n", "\n").replace("\r", "\n") if native else plan
             plan_hash = digest(legacy_text)
-            if state.get("plan_hash") == plan_hash and state.get("status") == "reviewed":
+            unchanged = state.get("plan_hash") == plan_hash
+            if unchanged and status == "reviewed":
                 if not evidence_matches(state, path, approved=True, native_path=native_path):
                     return warning(f"Historical/unverified approval; no pass consumed. Submit a revised proposal for review.\n{evidence_message(state, path, state_file)}")
                 return approved_response(f"Unchanged reviewed plan. Current file matches reviewed snapshot. Await explicit human approval.\n{evidence_message(state, path, state_file)}", native)
-            if state.get("plan_hash") == plan_hash and state.get("status") == "changes_needed":
+            if unchanged and status == "changes_needed":
                 return warning("Plan unchanged: revise it or provide <plan_review_context>pushback/context</plan_review_context>.")
+            if unchanged and status == "unavailable" and state.get("unavailable_attempts", 0) >= 2:
+                return waiver(f"⚠️ {reviewer_name} review unavailable: {state.get('unavailable_reason')}. Approving this plan waives review.\n{evidence_message(state, path, state_file)}", native)
+            if not unchanged:
+                state["unavailable_attempts"] = 0
+                state.pop("retry_context", None)
+            elif status == "unavailable" and state.get("retry_context"):
+                # A retry is a resubmitted plan; replay the pushback the failed attempt carried.
+                context = state["retry_context"]
             state["plan_hash"] = plan_hash
         path = repo / ".agents" / "plans" / state["plan_name"]
-        if context and not evidence_matches(state, path, native_path=native_path):
+        if context and status != "unavailable" and not evidence_matches(state, path, native_path=native_path):
             return warning(f"Context review refused: proposal evidence is missing or stale. Submit the revised plan.\n{evidence_message(state, path, state_file)}")
-        context_path = None
         state["last_turn"] = turn
         state["last_output_hash"] = output_hash
         if state["passes"] >= MAX_PASSES:
-            state["status"] = "paused"
+            state["status"] = "breaker"
             atomic_write(state_file, json.dumps(state, indent=2) + "\n")
-            return warning(f"Three review passes used. Plan: {path}. Ask the human; do not implement.")
-        state["passes"] += 1
-        attempt_dir = state_dir / f"pass-{state['passes']}-{uuid4().hex}"
+            return waiver(f"⚠️ {MAX_PASSES} {reviewer_name} review passes used without LGTM; this revision is unreviewed. Approving this plan waives review.\n{reset_hint}\nPlan: {path}", native)
+        # A retry after an unavailable reviewer starts a fresh session: the old one
+        # may have seen its own invalid verdict.
+        session = None if status == "unavailable" else state.get("reviewer_session")
+        attempt_dir = state_dir / f"pass-{state['passes'] + 1}-{uuid4().hex}"
         attempt_dir.mkdir()
         snapshot = attempt_dir / "plan.md"
         submitted = path.read_bytes()
@@ -262,6 +280,7 @@ def process_plan(repo, slug, text, plan, context, turn, skill, run_review, revie
             stream.write(submitted)
         if snapshot.read_bytes() != submitted:
             return warning(f"Snapshot read-back mismatch: {snapshot}. No review started.")
+        context_path = None
         if context:
             context_path = attempt_dir / "author-context.md"
             atomic_write(context_path, context + "\n")
@@ -270,49 +289,57 @@ def process_plan(repo, slug, text, plan, context, turn, skill, run_review, revie
                      snapshot_path=str(snapshot), feedback_path=str(attempt_dir / "review.md"))
         attempt = {"plan_path": str(path), "snapshot_path": str(snapshot),
                    "submitted_plan_sha256": state["submitted_plan_sha256"],
-                   "pass": state["passes"], "budget": len(state.get("budget_resets", [])) + 1,
-                   "reviewer": reviewer_name, "reviewer_session": state.get("reviewer_session"),
+                   "pass": state["passes"] + 1, "budget": len(state.get("budget_resets", [])) + 1,
+                   "reviewer": reviewer_name, "reviewer_session": session,
                    "context_path": str(context_path) if context_path else None,
                    "feedback_path": state["feedback_path"],
                    "started_at": datetime.now(timezone.utc).isoformat(), "outcome": "reviewing"}
         state["status"] = "reviewing"
-        atomic_write(attempt_dir / "review.json", json.dumps(attempt, indent=2) + "\n")
-        atomic_write(state_file, json.dumps(state, indent=2) + "\n")
+        write_attempt(attempt_dir, attempt, state_file, state)
         try:
-            result, feedback, reviewer_session = run_review(
-                repo, snapshot, context_path, state.get("reviewer_session")
-            )
-            if state.get("reviewer_session") and reviewer_session != state["reviewer_session"]:
+            timeout = int(min(transport.ATTEMPT_SECONDS, INVOCATION_SECONDS - (time.monotonic() - started)))
+            if timeout < 60:
+                raise transport.ReviewUnavailable("not enough hook time left for a review attempt")
+            result, feedback, reviewer_session = run_review(repo, snapshot, context_path, session, timeout)
+            if session and reviewer_session != session:
                 raise RuntimeError("Reviewer resumed a different session.")
-        except (RuntimeError, subprocess.TimeoutExpired, OSError) as error:
-            state["status"] = "failed"
-            attempt.update(outcome="failed", error=str(error), completed_at=datetime.now(timezone.utc).isoformat())
-            atomic_write(attempt_dir / "review.json", json.dumps(attempt, indent=2) + "\n")
-            atomic_write(state_file, json.dumps(state, indent=2) + "\n")
-            return warning(f"{reviewer_name} review pass {state['passes']}/{MAX_PASSES} failed: {error}. Do not implement.\n{evidence_message(state, path, state_file)}")
-        state["reviewer_session"] = reviewer_session
+        # ValueError covers malformed reviewer JSON and models.toml.
+        except (RuntimeError, ValueError, subprocess.TimeoutExpired, OSError) as error:
+            attempts = state.get("unavailable_attempts", 0) + 1
+            state.update(status="unavailable", unavailable_attempts=attempts, unavailable_reason=str(error),
+                         retry_context=context)
+            attempt.update(outcome="unavailable", error=str(error), completed_at=datetime.now(timezone.utc).isoformat())
+            write_attempt(attempt_dir, attempt, state_file, state)
+            if attempts >= 2:
+                return waiver(f"⚠️ {reviewer_name} review unavailable: {error}. Approving this plan waives review.\n{evidence_message(state, path, state_file)}", native)
+            retry = (f"{reviewer_name} review unavailable: {error}. No pass used. "
+                     + ("Call ExitPlanMode again to retry once with a fresh reviewer." if native
+                        else "Resubmit the complete proposal unchanged to retry once with a fresh reviewer."))
+            return {"systemMessage": retry} if native else {"decision": "block", "reason": retry}
         atomic_write(Path(state["feedback_path"]), feedback + "\n")
         attempt.update(verdict=result, reviewer_session=reviewer_session, completed_at=datetime.now(timezone.utc).isoformat())
         if not evidence_matches(state, path, native_path=native_path):
             state["status"] = "stale"
             attempt["outcome"] = "stale"
-            atomic_write(attempt_dir / "review.json", json.dumps(attempt, indent=2) + "\n")
-            atomic_write(state_file, json.dumps(state, indent=2) + "\n")
-            return warning(f"{reviewer_name} returned {result}, but review input changed or disappeared. No current approval.\n{evidence_message(state, path, state_file)}")
+            write_attempt(attempt_dir, attempt, state_file, state)
+            return warning(f"{reviewer_name} returned {result}, but review input changed or disappeared. No current approval; submit the plan again (no pass used).\n{evidence_message(state, path, state_file)}")
+        state["passes"] += 1
+        state["unavailable_attempts"] = 0
+        state.pop("retry_context", None)
+        state["reviewer_session"] = reviewer_session
         state["status"] = "reviewed" if result == "LGTM" else "changes_needed"
         attempt["outcome"] = state["status"]
         if result == "LGTM":
             state["approved_plan_sha256"] = state["submitted_plan_sha256"]
-        atomic_write(attempt_dir / "review.json", json.dumps(attempt, indent=2) + "\n")
+        elif state["passes"] >= MAX_PASSES:
+            state["status"] = "breaker"
         atomic_write(state_dir / "latest-review.md", feedback + "\n")
-        if result != "LGTM" and state["passes"] >= MAX_PASSES:
-            state["status"] = "paused"
-        atomic_write(state_file, json.dumps(state, indent=2) + "\n")
+        write_attempt(attempt_dir, attempt, state_file, state)
         feedback = f"{feedback}\n\nCurrent file matches reviewed snapshot.\n{evidence_message(state, path, state_file)}"
         if result == "LGTM":
             return approved_response(f"{reviewer_name} review pass {state['passes']}/{MAX_PASSES}: LGTM. Plan: {path}. Await explicit human implementation approval.\n{feedback}", native)
-        if state["status"] == "paused":
-            return warning(f"Three review passes used. Plan: {path}. Ask the human; do not implement.\n{feedback}")
+        if state["status"] == "breaker":
+            return waiver(f"⚠️ {MAX_PASSES} {reviewer_name} review passes used; changes outstanding (below). Approving this plan waives review.\n{reset_hint}\n\n{feedback}", native)
         if native:
             return {"decision": "block", "reason": (
                 f"Plan saved to {path}. Independent {reviewer_name} review pass {state['passes']}/{MAX_PASSES}. "
@@ -340,10 +367,51 @@ def process_plan(repo, slug, text, plan, context, turn, skill, run_review, revie
         }
 
 
+def reset(repo, slug, reason, skill=SKILL):
+    """Start a new review budget for one plan on Lucas's explicit request (#632)."""
+    state_dir = skill.resolve() / ".state" / digest(str(repo) + "\0" + slug)[:24]
+    state_file = state_dir / "review.json"
+    if not state_file.is_file():
+        raise ValueError(f"No review state for plan {slug!r} in {repo}; nothing to reset.")
+    with (state_dir / "lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("A review of this plan is running; reset refused.") from None
+        state = json.loads(state_file.read_text())
+        now = datetime.now(timezone.utc)
+        atomic_write(state_dir / f"review-before-reset-{now.strftime('%Y%m%dT%H%M%SZ')}.json", state_file.read_bytes())
+        previous = {"status": state.get("status"), "passes": state.get("passes")}
+        # Session, approval and plan hash go, so the next submission is a fresh review.
+        fresh = {"plan_name": state["plan_name"], "passes": 0, "status": "reset",
+                 "budget_resets": state.get("budget_resets", []) + [{"at": now.isoformat(), "reason": reason, **previous}]}
+        atomic_write(state_file, json.dumps(fresh, indent=2) + "\n")
+    return (f"Reset review of {state['plan_name']} (was {previous['status']}, {previous['passes']}/{MAX_PASSES} passes). "
+            f"New budget {len(fresh['budget_resets']) + 1}: {MAX_PASSES} passes, fresh reviewer session. Every earlier pass is kept in {state_dir}. "
+            "Submit the plan again for review; a reset never approves anything.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["hook"])
-    parser.parse_args()
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("hook")
+    reset_parser = commands.add_parser("reset", help="start a fresh review budget for one plan, only when Lucas asks")
+    identity = reset_parser.add_mutually_exclusive_group(required=True)
+    identity.add_argument("--claude-plan", type=Path, help="absolute path of the native Claude plan file")
+    identity.add_argument("--codex-slug", help="the Codex plan-slug marker")
+    reset_parser.add_argument("--reason", required=True, help="Lucas's request, recorded with the reset")
+    reset_parser.add_argument("--repo", type=Path, default=Path.cwd())
+    commands.add_parser("models", help="show | set <role> <model> <effort>").add_argument("args", nargs="*")
+    args = parser.parse_args()
+    if args.command == "models":
+        transport.models_main(args.args)
+        return
+    if args.command == "reset":
+        try:
+            print(reset(transport.repository_root(args.repo), args.claude_plan.stem if args.claude_plan else args.codex_slug, args.reason))
+        except ValueError as error:
+            raise SystemExit(str(error))
+        return
     try:
         result = process(json.load(sys.stdin))
     except Exception as error:

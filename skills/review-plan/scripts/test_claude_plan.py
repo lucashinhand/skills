@@ -1,5 +1,7 @@
 import json
+import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -12,6 +14,11 @@ class ClaudePlanTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.repo = Path(self.tmp.name).resolve()
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        environment = mock.patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        os.environ.pop("CLAUDE_PROJECT_DIR", None)
         self.skill = self.repo / "skill"
         self.plan = self.repo / "native-humble-blossom.md"
         self.plan.write_text("# Native title\n\nA scoped plan.\n")
@@ -22,7 +29,8 @@ class ClaudePlanTests(unittest.TestCase):
                       "session_id": "author", "tool_use_id": "tool-1",
                       "tool_input": {"planFilePath": str(self.plan), "plan": "Not the source of truth"}}
 
-    def reviewer(self, repo, plan, context, session):
+    def reviewer(self, repo, plan, context, session, timeout=None):
+        self.repos = getattr(self, "repos", []) + [repo]
         self.calls.append((plan, context.read_text() if context else None, session))
         result = self.results.pop(0)
         if isinstance(result, Exception):
@@ -82,7 +90,7 @@ class ClaudePlanTests(unittest.TestCase):
             self.assertEqual(self.calls[-1][0].read_bytes(), data)
 
     def test_native_source_changed_during_review_refuses_approval(self):
-        def reviewer(repo, snapshot, context, session):
+        def reviewer(repo, snapshot, context, session, timeout=None):
             self.plan.write_text("Changed during review")
             return "LGTM", "Verdict: LGTM", "codex-reviewer"
         result = claude_plan.process(self.event, self.skill, reviewer)
@@ -106,17 +114,84 @@ class ClaudePlanTests(unittest.TestCase):
     def test_error_containing_lgtm_is_not_approval(self):
         self.results = [RuntimeError("invalid LGTM")]
         result = self.run_hook()
-        self.assertFalse(result["continue"])
+        self.assertNotIn("continue", result)
         self.assertEqual(result["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIn("Call ExitPlanMode again", result["systemMessage"])
 
-    def test_three_response_limit(self):
+    def test_unavailable_twice_asks_human_with_waiver_banner_and_no_pass(self):
+        self.results = [RuntimeError("Reviewer tool denial"), RuntimeError("Reviewer tool denial")]
+        self.assertEqual(self.run_hook()["hookSpecificOutput"]["permissionDecision"], "deny")
+        second = self.run_hook({**self.event, "tool_use_id": "tool-2"})
+        self.assertEqual(second["hookSpecificOutput"]["permissionDecision"], "ask")
+        self.assertIn("Approving this plan waives review", second["hookSpecificOutput"]["permissionDecisionReason"])
+        self.assertIn("waives review", second["systemMessage"])
+        self.assertIsNone(self.calls[1][2])
+        state = json.loads(next(self.skill.glob(".state/*/review.json")).read_text())
+        self.assertEqual((state["passes"], state["status"]), (0, "unavailable"))
+
+    def test_nested_cwd_and_project_dir_anchor_to_the_checkout(self):
+        """#767: one export and one review key, wherever the session cd'd."""
+        nested = self.repo / "docs" / "vendor"
+        nested.mkdir(parents=True)
+        self.results = ["CHANGES NEEDED", "LGTM"]
+        self.run_hook({**self.event, "cwd": str(nested)})
+        self.plan.write_text("# Revised\n")
+        with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.repo)}):
+            self.run_hook({**self.event, "cwd": str(self.repo / "skill"), "tool_use_id": "tool-2"})
+        self.assertEqual(self.repos, [self.repo, self.repo])
+        self.assertEqual(self.calls[1][2], "codex-reviewer")
+        self.assertFalse((nested / ".agents").exists())
+        self.assertTrue((self.repo / ".agents/plans" / self.plan.name).exists())
+
+    def test_malformed_reviewer_output_is_unavailable_not_a_hook_error(self):
+        self.results = [json.JSONDecodeError("Expecting value", "", 0)]
+        result = self.run_hook()
+        self.assertEqual(result["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIn("Call ExitPlanMode again", result["systemMessage"])
+
+    def test_unreadable_models_file_is_reported_not_fatal(self):
+        (self.repo / ".agents").mkdir(exist_ok=True)
+        (self.repo / ".agents" / "models.toml").write_text("[review.codex\n")
+        result = self.run_hook()
+        self.assertIn("models.toml is unreadable", result["systemMessage"])
+
+    def test_missing_plan_file_names_the_path_and_guesses_nothing(self):
+        gone = self.repo / "gone" / "teleported-plan.md"
+        with self.assertRaisesRegex(ValueError, "does not exist on this machine"):
+            self.run_hook({**self.event, "tool_input": {"planFilePath": str(gone)}})
+        self.assertEqual(self.calls, [])
+
+    def test_stop_context_retry_keeps_the_author_going(self):
+        self.results = ["CHANGES NEEDED", RuntimeError("dropped")]
+        self.run_hook()
+        transcript = self.repo / "author.jsonl"
+        rows = [
+            {"type": "assistant", "sessionId": "author", "uuid": "a", "message": {"content": [
+                {"type": "tool_use", "name": "ExitPlanMode", "input": self.event["tool_input"]}]}},
+            {"type": "assistant", "sessionId": "author", "uuid": "b", "message": {"content": [
+                {"type": "text", "text": "<plan_review_context>Human scope decision.</plan_review_context>"}]}}]
+        transcript.write_text("\n".join(json.dumps(row) for row in rows))
+        result = self.run_hook({**self.event, "hook_event_name": "Stop", "transcript_path": str(transcript)})
+        self.assertEqual(result["decision"], "block")
+        self.assertIn("Call ExitPlanMode again", result["reason"])
+        self.results = ["LGTM"]
+        retried = self.run_hook({**self.event, "tool_use_id": "tool-3"})
+        self.assertEqual(retried["hookSpecificOutput"]["permissionDecision"], "ask")
+        self.assertEqual(self.calls[2][1], "Human scope decision.\n")
+        self.assertIsNone(self.calls[2][2], "the retry must use a fresh reviewer")
+
+    def test_three_response_limit_hands_findings_to_the_human(self):
         self.results = ["CHANGES NEEDED"] * 3
         for number in range(3):
             self.plan.write_text(f"# Revision {number}\n")
             result = self.run_hook()
-        self.assertFalse(result["continue"])
+        self.assertEqual(result["hookSpecificOutput"]["permissionDecision"], "ask")
+        self.assertIn("changes outstanding", result["systemMessage"])
+        self.assertIn(f"reset --claude-plan {self.plan}", result["systemMessage"])
         self.plan.write_text("# Fourth revision\n")
-        self.assertFalse(self.run_hook()["continue"])
+        fourth = self.run_hook()
+        self.assertEqual(fourth["hookSpecificOutput"]["permissionDecision"], "ask")
+        self.assertIn("unreviewed", fourth["systemMessage"])
         self.assertEqual(len(self.calls), 3)
 
     def test_context_uses_exact_author_transcript_and_preserves_plan(self):
