@@ -18,7 +18,10 @@ import reviewer_transport as transport
 SKILL = Path(__file__).resolve().parent.parent
 TRANSCRIPT_CHARS = 60_000
 INPUT_CHARS = 300
-FALLBACK = "Use /advisor instead."
+# Codex has no native /advisor, so its in-house fallback is a pinned subagent.
+FALLBACK = {"claude": "Use /advisor instead.",
+            "codex": "Codex has no native /advisor: spawn one read-only advisor subagent on the "
+                     "advisor.codex pin in .agents/models.toml with the same question, or proceed on your own judgement."}
 
 
 def author_harness():
@@ -79,7 +82,7 @@ def condensed_conversation(author, path):
 def consult(question, brief=None, session=None, author=None, cwd=".", run_codex=None, run_claude=None):
     author = author or author_harness()
     if author not in ("claude", "codex"):
-        return {"status": "unavailable", "reason": "Cannot tell whether this is a Claude or Codex session; pass --author.", "fallback": FALLBACK}
+        return {"status": "unavailable", "reason": "Cannot tell whether this is a Claude or Codex session; pass --author.", "fallback": FALLBACK["claude"]}
     repo = transport.repository_root(cwd)
     workdir = SKILL / ".state" / f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:8]}"
     workdir.mkdir(parents=True)
@@ -90,7 +93,7 @@ def consult(question, brief=None, session=None, author=None, cwd=".", run_codex=
     if path:
         sections.append(f"# The author's conversation so far (tool outputs omitted)\n\n{condensed_conversation(author, path)}")
     elif not brief:
-        return {"status": "unavailable", "reason": "This session's transcript was not found; pass --brief.", "fallback": FALLBACK}
+        return {"status": "unavailable", "reason": "This session's transcript was not found; pass --brief.", "fallback": FALLBACK[author]}
     context = workdir / "context.md"
     context.write_text("\n\n".join(sections) + "\n", encoding="utf-8")
     consultant = "claude" if author == "codex" else "codex"
@@ -107,7 +110,7 @@ def consult(question, brief=None, session=None, author=None, cwd=".", run_codex=
             answer, thread = (run_claude or transport.run_claude)(repo, prompt, session, "advisor.claude", [workdir],
                                                                   tools="Read,Glob,Grep,Agent", timeout=900)
     except (RuntimeError, ValueError, OSError) as error:
-        return {"status": "unavailable", "reason": str(error), "fallback": FALLBACK, "evidence": str(workdir)}
+        return {"status": "unavailable", "reason": str(error), "fallback": FALLBACK[author], "evidence": str(workdir)}
     answer_path = workdir / "answer.md"
     answer_path.write_text(answer + "\n", encoding="utf-8")
     return {"status": "consulted", "consultant": f"{consultant} {model}/{effort}", "session_id": thread,
