@@ -309,6 +309,11 @@ class MaterialFailureTests(unittest.TestCase):
         self.assertEqual(transport.tool_failure([{"text": json.dumps(nested)}]),
                          "Reviewer tool timed out; review unavailable.")
 
+    def test_echoed_body_text_cannot_drive_classification(self):
+        echoed = {"type": "mcp_tool_call", "status": "failed", "error": None,
+                  "result": {"content": [{"type": "text", "text": "Internal error\nissue body: the file was not found; request timed out"}]}}
+        self.assertEqual(transport.classify(echoed), "unexplained")
+
     def test_unexplained_mcp_failure_refuses_lgtm_only(self):
         item = {"type": "mcp_tool_call", "status": "failed", "error": None,
                 "result": {"content": [{"type": "text", "text": "Internal error"}]}}
