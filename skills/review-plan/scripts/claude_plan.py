@@ -1,15 +1,24 @@
 #!/usr/bin/env python3
 """Adapt Claude's native plan-ready event to the shared bounded review loop."""
 import json
+import os
 from pathlib import Path
 import sys
+import time
 
-import codex_review
 import plan_workflow as workflow
+import reviewer_transport as transport
 
 
-def review(repo, plan, context, session):
-    return codex_review.review(repo, plan, workflow.SKILL / "SKILL.md", context, session)
+def review(repo, plan, context, session, timeout=transport.ATTEMPT_SECONDS):
+    prompt = (f"Read {workflow.SKILL / 'SKILL.md'} in full and review the complete plan at {plan}. "
+              "Read repository evidence only; do not implement or launch another reviewer. "
+              "Return the rubric's exact verdict. If required context or a tool is unavailable, "
+              "return CHANGES NEEDED and explain the blocker, never LGTM.")
+    if context:
+        prompt += f" Read the author's response at {context} before reassessing."
+    feedback, session, failures = transport.run_codex(repo, prompt, Path(plan).parent, session, timeout=timeout)
+    return transport.verdict_of(feedback, failures), feedback, session
 
 
 def transcript_messages(event):
@@ -76,6 +85,7 @@ def context_input(event):
 
 
 def process(event, skill=workflow.SKILL, run_review=review):
+    started = time.monotonic()
     kind = event.get("hook_event_name")
     if kind not in ("PreToolUse", "Stop") or event.get("agent_id"):
         return {}
@@ -100,17 +110,26 @@ def process(event, skill=workflow.SKILL, run_review=review):
     native_path = Path(filename)
     if native_path.suffix != ".md" or not native_path.stem:
         raise ValueError("Expected a native Markdown plan file.")
+    if not native_path.is_file():
+        # e.g. after /teleport the event still names the other machine's plan file.
+        raise ValueError(f"Plan file {native_path} does not exist on this machine; save the plan again "
+                         "(or restart the session after /teleport). No plan was guessed.")
     plan = native_path.read_bytes().decode("utf-8")
     if not plan.strip():
         raise ValueError("Native plan file is empty.")
-    repo = Path(event["cwd"]).resolve()
+    # The project directory, never the session's drifting working directory (#767).
+    repo = transport.repository_root(os.environ.get("CLAUDE_PROJECT_DIR") or event["cwd"])
     if context and (repo / ".agents" / "plans" / native_path.name).read_bytes() != plan.encode("utf-8"):
         raise ValueError("Native plan changed during a context-only reply; submit the revised plan for review.")
     result = workflow.process_plan(repo, native_path.stem, context or plan,
                                    None if context else plan, context, turn,
-                                   skill, run_review, reviewer_name="Codex", native=True, native_path=native_path)
+                                   skill, run_review, reviewer_name="Codex", native=True, native_path=native_path,
+                                   started=started)
     approved = result.pop("review_approved", False)
     if kind == "Stop":
+        # A retry or busy notice must keep the author going to ExitPlanMode.
+        if not approved and set(result) == {"systemMessage"}:
+            return {"decision": "block", "reason": result["systemMessage"]}
         return result
     message = result.get("reason") or result.get("stopReason") or result.get("systemMessage", "Plan review requires attention.")
     # Even LGTM asks the human; a reviewer can never grant tool permission.

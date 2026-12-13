@@ -11,7 +11,7 @@ to evade the review limit. Slugs use lowercase letters, digits and single hyphen
 at most 80 characters. Missing or ambiguous markers pause visibly.
 The hook owns all writes and reviewer bookkeeping; the planning agent remains read-only.
 
-The hook invokes the subscription-authenticated Claude CLI (claude-opus-5-5, xhigh)
+The hook invokes the subscription-authenticated Claude CLI (pinned `review.claude`, default claude-opus-5-5/xhigh)
 with only Read, Glob and Grep, safe/restricted mode, no MCP and no project hooks.
 This initial integration reviews local repository evidence only. If GitHub context
 is essential and absent from the plan, request it; never silently treat it as checked.
@@ -21,8 +21,12 @@ the result and evidence links, without another proposal or review, then waits
 for explicit human implementation approval. A normal status reply does not
 trigger the exporter. Context requests and reasoned pushback
 use a complete <plan_review_context>...</plan_review_context> response, without
-changing the plan. New human decisions must be asked, not invented. All reviewer
-responses count towards the three-pass limit. Errors and exhaustion stop, not retry.
+changing the plan. New human decisions must be asked, not invented. Every
+reviewer verdict counts towards the three-pass limit; an unavailable reviewer
+does not. The first unavailable review blocks with a retry instruction
+(resubmit unchanged, fresh reviewer); a second, or a spent budget, continues
+with a ⚠️ waiver banner instead of locking the plan. Legacy `failed` and
+`paused` states read as unavailable and breaker, so old locks clear themselves.
 
 State and latest feedback live in the physical installed skill's .state/ directory.
 Each attempt also retains a unique pass directory containing the exact submitted
@@ -53,14 +57,15 @@ proposal is saved. The reviewer itself cannot see unsaved author history. A
 behavioural check is: give the author a saved proposal A and a newer proposal B
 in conversation, then request review; it must report “Latest proposal is not
 saved” without launching a reviewer or changing files during read-only review.
-Reinstallation may wipe this disposable state. Paused/failed sessions require human
-attention; this initial slice provides no automatic reset or fallback.
+Reinstallation may wipe this disposable state. A fresh budget needs the human's
+explicit request and the `reset` subcommand (see SKILL.md).
 Plans remain available throughout implementation and PR review. The later ship
 integration must delete only its own plan after both final approvals cover the
 current head; it is intentionally not implemented in this plumbing-only slice.
 
-Setup: install the skill using npx skills, register the repo-local Stop hook,
-then start a fresh Codex session and review/trust the exact hook in /hooks.
+Setup: install the skill using npx skills, register the repo-local Stop hook
+without a `timeout` (Codex's default is 600 seconds and the hook finishes inside
+540), then start a fresh Codex session and review/trust the exact hook in /hooks.
 Do not bypass hook trust. No user-level hook is required.
 If installing into an already-running CLI, exit and resume that conversation
 before testing: an active/trusted entry in /hooks alone does not prove the
@@ -71,8 +76,6 @@ completed Plan item. Permission mode is not collaboration mode. Transcript forma
 are version-sensitive; mismatches pause visibly, never search other sessions.
 Direct Plan Mode payloads with complete assistant text are also supported.
 
-TODO: supply an explicit setup command for repo hook wiring after the migration.
-
 Validation on 14 September 2026 replayed an actual Codex Stop transcript through
 the updated workflow with isolated state and a live Claude reviewer. The result
 was LGTM with matching canonical/snapshot hashes, session identity and evidence
@@ -81,24 +84,22 @@ without launching a reviewer. Unit tests cover the LGTM reporting continuation
 and its subsequent no-op status reply; visual rendering of the in-app progress
 indicator still needs confirmation on the next interactive plan submission.
 
-## Codex reviewer transport
+## Reviewer transport
 
-`scripts/codex_review.py --repo <repo> --plan <absolute-plan-path>` runs an
-independent Codex GPT-6.1 Sol/xhigh review through the ChatGPT subscription. Add
-`--resume <session-id>` for follow-ups and `--context <path>` for author context.
-It returns JSON containing verdict, feedback and session_id; errors exit nonzero
-with an error field. This adapter is not itself a plan-ready hook.
+`scripts/reviewer_transport.py` is generated from the skills repository's
+`shared/` source and shared byte-for-byte with review-impl and consultant; edit
+the source and run `scripts/sync_shared.py`. It runs the subscription Codex or
+Claude CLI with the pinned models, read-only, with hooks, apps, plugins and user
+configuration disabled, and an explicit GitHub read-tool allowlist (or no MCP
+without a PAT). It never puts credential values in command arguments.
 
-The runner reapplies read-only sandboxing and never-approve on initial/resumed
-runs, ignores user configuration, disables hooks/apps/plugins, and replaces MCP
-configuration with an explicit GitHub read-tool allowlist (or no MCP without a
-PAT). It never includes credential values in command arguments.
-
-Codex 0.154's exec JSONL does not expose nested code-mode command outcomes. The
-adapter therefore verifies the exact reviewer transcript/session and current
-turn's cwd/sandbox, and refuses approval after failed tool results. This is
-conservative: nonzero command results require attention, even if the model later
-prints LGTM. Code mode remains enabled because this CLI requires it for tools.
-Transcript/schema mismatches fail visibly. Native initial and resumed reviews
-and a harmless sandbox-denied write have been tested; keep these checks when
-changing the adapter or CLI version.
+Codex marks every non-zero exit `status: failed`, so a failed item alone means
+nothing. The transport classifies each one: an ordinary exit from an
+exploratory command (`rg` with no match, a missing file) is recorded and
+ignored; a sandbox or permission denial, a refused MCP call, an error event or
+a failed turn makes the review unavailable; a failed item with no recognisable
+cause refuses LGTM only. Failed items are kept in the pass's `failed-items.json`.
+Reviewers are told not to run `lat search`, which takes a lock the read-only
+sandbox refuses; `lat locate`, `lat section` and `rg` work. The exact reviewer
+transcript, session, turn, cwd and sandbox are still verified before a verdict
+counts.

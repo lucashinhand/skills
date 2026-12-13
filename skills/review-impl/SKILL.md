@@ -70,10 +70,11 @@ threads, push, merge or launch another reviewer. Use the supplied read-only tool
 Unavailable required tools or incomplete evidence must be reported; never treat
 an execution failure as LGTM.
 
-Findings are advisory input to the implementing author, who must fix or explicitly
-rebut each finding. The reviewer's LGTM is not mandatory at this advisory gate.
-A required reviewer invocation failing or being unavailable pauses the local
-shipping workflow; it is not an automatic skip or permission to change reviewers.
+Findings are advisory input to the implementing author, who fixes, rebuts or
+tickets each one (a new `needs-triage` issue). The reviewer's LGTM is not
+mandatory at this advisory gate. An unavailable reviewer or a spent three-pass
+budget hands the exact scope to the human, whose explicit go-ahead waives the
+review; it is never an automatic skip or permission to change reviewers.
 Human approval remains separate from every reviewer verdict.
 
 ## Output
@@ -85,7 +86,9 @@ For CHANGES NEEDED, give numbered findings ordered by severity, or specific miss
 context. Preserve the distinction between observed facts and inferences. State
 the reviewed base/head scope and any verification limitations.
 
-On follow-up, consider fixes and reasoned rebuttals against the same standard.
+On follow-up, consider fixes, reasoned rebuttals and ticketed deferrals against
+the same standard. Accept a ticket for genuinely separable work; contest one that
+defers a defect this change introduces.
 Drop resolved findings; do not repeat them or move the goalposts. A new commit
 requires reviewing its changes before claiming the verdict covers that head.
 

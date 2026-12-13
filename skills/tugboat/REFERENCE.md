@@ -14,7 +14,7 @@ Per `.claude/github.md` §3, Claude classifies every Gemini inline comment into 
 
 - **A — Genuine bug / logical error.** Implement the fix, push, and reply on the thread `@gemini-code-assist Addressed in <sha> — <fix summary>.`
 - **B — Incorrect suggestion.** Don't change the code. Reply on the thread `@gemini-code-assist <technical justification for why the current implementation is correct>.`
-- **C — Nitpick / subjective best practice.** Don't change the code. Log the nitpick at the destination specified in the repository's GitHub rules. Reply on the thread `@gemini-code-assist Acknowledged as a non-blocking nitpick. Logged to the repository's nitpick destination for later review.`
+- **C — Nitpick / subjective best practice, or anything not fixed now.** Don't change the code. Rebut it as B, or search for a duplicate and raise a new `needs-triage` issue so it reaches the backlog without anyone watching the session. Reply on the thread `@gemini-code-assist Acknowledged as non-blocking; tracked in #<issue> for triage.`
 
 Threads stay open until either Gemini explicitly confirms resolution on the thread (Claude then posts `/resolve-thread`) or Gemini confirms resolution in the next batched root re-review.
 </details>

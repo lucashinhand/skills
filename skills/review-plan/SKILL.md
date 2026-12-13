@@ -160,4 +160,28 @@ Claude-authored plans instead use their exact native plan filename as identity;
 never require a marker or impose custom naming on Claude.
 For Claude hook setup and limits, read [references/claude-workflow.md](references/claude-workflow.md).
 
+## Budget, unavailable reviewers and reset
+
+A review is evidence shown at the human's approval, never a lock on it.
+Each plan gets three reviewer passes. An unavailable reviewer (tool denial,
+timeout, transport error, malformed verdict) uses no pass: the first time, the
+author is asked to resubmit unchanged for one retry with a fresh reviewer; the
+second time, and once three passes end without LGTM, the hook stops blocking and
+hands the plan to the human with a ⚠️ banner. The human's explicit approval of
+that plan waives the review; rejecting or revising it does not.
+
+A fresh budget is only ever started on the human's explicit request:
+
+```sh
+python3 <this skill>/scripts/plan_workflow.py reset (--claude-plan <native path> | --codex-slug <slug>) --reason "<their words>"
+```
+
+Plan Mode refuses author-run writes, so in Plan Mode the human runs it with `!`.
+Reset archives the index, keeps every pass directory and never approves anything.
+
+Reviewer models come from the repository's committed `.agents/models.toml`
+(`review.codex`, `review.claude`, `explorer.*`), with built-in defaults until it
+exists. `python3 <this skill>/scripts/plan_workflow.py models show` lists them;
+`models set <role> <model> <effort>` pins one when the human asks.
+
 When setting up or diagnosing automatic plan export and review, read [references/codex-workflow.md](references/codex-workflow.md). Ordinary standalone reviews use only the rubric above; never recursively launch a reviewer.

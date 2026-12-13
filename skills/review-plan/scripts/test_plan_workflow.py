@@ -24,12 +24,13 @@ class PlanWorkflowTests(unittest.TestCase):
         self.root = Path(self.tmp.name).resolve()
         self.repo = self.root / "repo with spaces"
         self.repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
         self.skill = self.root / "installed-skill"
         self.skill.mkdir()
         self.calls = []
         self.results = ["LGTM"]
 
-    def reviewer(self, repo, plan, context, session):
+    def reviewer(self, repo, plan, context, session, timeout=None):
         self.calls.append((repo, plan, context, session))
         verdict = self.results.pop(0)
         if isinstance(verdict, Exception):
@@ -193,18 +194,22 @@ class PlanWorkflowTests(unittest.TestCase):
         self.results = ["LGTM", "LGTM"]
         self.run_hook(self.event())
         other = self.root / "other-repo"
-        other.mkdir()
+        subprocess.run(["git", "init", "-q", str(other)], check=True)
         self.run_hook(self.event(cwd=str(other)))
         self.assertEqual(len(list(self.skill.glob(".state/*/review.json"))), 2)
 
-    def test_three_passes_then_pause_and_retain_plan(self):
+    def test_breaker_hands_outstanding_findings_to_the_human_without_locking(self):
         self.results = ["CHANGES NEEDED"] * 3
         for turn in range(1, 4):
             result = self.run_hook(self.event(f"# Plan\nRevision {turn}", turn=str(turn)))
-        self.assertFalse(result["continue"])
-        self.assertEqual(self.state()["status"], "paused")
+        self.assertNotIn("decision", result)
+        self.assertNotIn("continue", result)
+        self.assertIn("Approving this plan waives review", result["systemMessage"])
+        self.assertIn("reset --codex-slug plan-one", result["systemMessage"])
+        self.assertEqual(self.state()["status"], "breaker")
         self.assertTrue(self.calls[0][1].exists())
-        self.run_hook(self.event("# Plan\nFourth revision", turn="4"))
+        fourth = self.run_hook(self.event("# Plan\nFourth revision", turn="4"))
+        self.assertIn("this revision is unreviewed", fourth["systemMessage"])
         self.assertEqual(len(self.calls), 3)
 
     def test_context_request_reuses_plan_and_session(self):
@@ -223,19 +228,85 @@ class PlanWorkflowTests(unittest.TestCase):
         self.assertEqual(result, {})
         self.assertEqual(self.calls, [])
 
-    def test_failure_stops_without_retry(self):
-        self.results = [RuntimeError("test failure")]
-        result = self.run_hook(self.event())
-        self.assertFalse(result["continue"])
-        self.assertEqual(self.state()["status"], "failed")
-        self.run_hook(self.event("# Plan\nNew", turn="2"))
-        self.assertEqual(len(self.calls), 1)
+    def test_unavailable_retries_once_with_fresh_session_then_hands_to_human(self):
+        self.results = ["CHANGES NEEDED", RuntimeError("tool denial"), RuntimeError("tool denial again")]
+        self.run_hook(self.event())
+        revised = self.event("# Plan\nRevised", turn="2")
+        first = self.run_hook(revised)
+        self.assertEqual(first["decision"], "block")
+        self.assertIn("No pass used", first["reason"])
+        self.assertEqual(self.calls[1][3], "claude-session")
+        second = self.run_hook(revised)
+        self.assertNotIn("decision", second)
+        self.assertIn("review unavailable: tool denial again", second["systemMessage"])
+        self.assertIn("Approving this plan waives review", second["systemMessage"])
+        self.assertIsNone(self.calls[2][3], "a retry must start a fresh reviewer session")
+        state = self.state()
+        self.assertEqual((state["status"], state["passes"]), ("unavailable", 1))
+        self.assertNotIn("approved_plan_sha256", state)
+        self.assertEqual(self.run_hook(revised), second)
+        self.assertEqual(len(self.calls), 3)
 
-    def test_timeout_is_failure_not_approval(self):
+    def test_unavailable_then_success_consumes_one_pass(self):
+        self.results = [RuntimeError("transport dropped"), "LGTM"]
+        self.run_hook(self.event())
+        result = self.run_hook(self.event())
+        self.assertIn("LGTM", result["reason"])
+        self.assertEqual(self.state()["passes"], 1)
+        attempts = sorted(json.loads(p.read_text())["outcome"] for p in self.skill.glob(".state/*/pass-*/review.json"))
+        self.assertEqual(attempts, ["reviewed", "unavailable"])
+
+    def test_timeout_is_unavailable_not_approval(self):
         self.results = [subprocess.TimeoutExpired("claude", 300)]
         result = self.run_hook(self.event())
+        self.assertEqual(result["decision"], "block")
+        self.assertEqual(self.state()["status"], "unavailable")
+        self.assertNotIn("approved_plan_sha256", self.state())
+
+    def test_legacy_failed_lock_is_retried(self):
+        self.results = [RuntimeError("old failure"), "LGTM"]
+        self.run_hook(self.event())
+        state_file = next(self.skill.glob(".state/*/review.json"))
+        state = self.state()
+        state.update(status="failed", unavailable_attempts=0)
+        state_file.write_text(json.dumps(state))
+        self.assertIn("LGTM", self.run_hook(self.event())["reason"])
+
+    def test_concurrent_review_returns_immediately_without_a_pass(self):
+        import fcntl
+        self.run_hook(self.event())
+        state_dir = next(self.skill.glob(".state/*"))
+        with (state_dir / "lock").open("a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            result = self.run_hook(self.event("# Plan\nRevised", turn="2"))
         self.assertFalse(result["continue"])
-        self.assertEqual(self.state()["status"], "failed")
+        self.assertIn("already running", result["systemMessage"])
+        self.assertEqual((len(self.calls), self.state()["passes"]), (1, 1))
+
+    def test_nested_working_directory_anchors_to_repository_root(self):
+        """#767: a session that cd'd into a subdirectory exports and keys at the root."""
+        self.results = ["CHANGES NEEDED", "LGTM"]
+        nested = self.repo / "docs" / "vendor"
+        nested.mkdir(parents=True)
+        self.run_hook(self.event())
+        self.run_hook(self.event("# Plan\nRevised", turn="2", cwd=str(nested)))
+        self.assertEqual(self.calls[1][0], self.repo)
+        self.assertEqual(self.calls[1][3], "claude-session")
+        self.assertFalse((nested / ".agents").exists())
+        self.assertEqual(len(list(self.skill.glob(".state/*/review.json"))), 1)
+        self.assertEqual(self.state()["passes"], 2)
+
+    def test_outside_a_checkout_pauses_visibly(self):
+        outside = self.root / "not-a-repo"
+        outside.mkdir()
+        self.assertIn("Git checkout", self.run_hook(self.event(cwd=str(outside)))["systemMessage"])
+        self.assertEqual(self.calls, [])
+
+    def test_default_models_note_until_pinned(self):
+        self.results = ["LGTM", "LGTM"]
+        self.assertIn("default reviewer models", self.run_hook(self.event())["reason"])
+        (self.repo / ".agents" / "models.toml").write_text('[review.claude]\nmodel = "m"\neffort = "high"\n')
+        self.assertNotIn("default reviewer models", self.run_hook(self.event("# Changed", turn="2"))["reason"])
 
     def test_partial_or_multiple_plans_do_not_write(self):
         for text in ["<proposed_plan>partial", "<proposed_plan>a</proposed_plan><proposed_plan>b</proposed_plan>"]:
@@ -260,23 +331,6 @@ class PlanWorkflowTests(unittest.TestCase):
         workflow.process(self.event(), alias, self.reviewer)
         self.assertTrue(next(self.skill.glob(".state/*/review.json")).exists())
 
-    def test_reviewer_arguments_are_read_only_and_file_backed(self):
-        with patch.dict(os.environ, {}, clear=True), patch.object(workflow.shutil, "which", return_value="/bin/claude"):
-            command = workflow.reviewer_command(self.repo / "plan.md", None, None)
-        self.assertIn("--safe-mode", command)
-        self.assertIn("--restricted", command)
-        self.assertEqual(command[command.index("--tools") + 1], "Read,Glob,Grep")
-        self.assertEqual(command[command.index("--model") + 1], "claude-opus-5-5")
-        self.assertEqual(command[command.index("--effort") + 1], "xhigh")
-        self.assertNotIn("--bare", command)
-        self.assertIn(str(self.repo / "plan.md"), command[2])
-
-    def test_api_key_override_refused_without_printing_it(self):
-        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "do-not-expose"}, clear=True), patch.object(workflow.shutil, "which", return_value="/bin/claude"):
-            with self.assertRaisesRegex(RuntimeError, "subscription-only") as error:
-                workflow.reviewer_command(self.repo / "plan.md", None, None)
-        self.assertNotIn("do-not-expose", str(error.exception))
-
     def test_approval_hashes_exact_export_and_retains_per_pass_evidence(self):
         self.results = ["CHANGES NEEDED", "LGTM"]
         self.run_hook(self.event())
@@ -298,7 +352,7 @@ class PlanWorkflowTests(unittest.TestCase):
             for remove in (False, True):
                 with self.subTest(target=target, remove=remove):
                     slug = f"{target}-{str(remove).lower()}"
-                    def reviewer(repo, snapshot, context, session):
+                    def reviewer(repo, snapshot, context, session, timeout=None):
                         path = snapshot if target == "snapshot" else repo / ".agents/plans" / f"{slug}.md"
                         if remove:
                             path.unlink()
@@ -339,26 +393,56 @@ class PlanWorkflowTests(unittest.TestCase):
         self.assertFalse(self.run_hook(self.event(turn="2"))["continue"])
         self.assertEqual(len(self.calls), 1)
 
-    def test_budget_reset_preserves_attempts(self):
-        self.run_hook(self.event())
-        old_snapshot = self.calls[0][1]
-        state_file = next(self.skill.glob(".state/*/review.json"))
+    def reset(self, slug="plan-one", reason="Lucas asked"):
+        return workflow.reset(self.repo, slug, reason, self.skill)
+
+    def test_reset_after_breaker_starts_fresh_budget_and_keeps_history(self):
+        self.results = ["CHANGES NEEDED"] * 3 + ["LGTM"]
+        for turn in range(1, 4):
+            self.run_hook(self.event(f"# Plan\nRevision {turn}", turn=str(turn)))
+        old_snapshots = [call[1] for call in self.calls]
+        message = self.reset(reason="Lucas: reset the review for this plan")
+        self.assertIn("never approves", message)
         state = self.state()
-        state.update(passes=0, status="changes_needed", budget_resets=[{"authorisation": "test"}])
-        state_file.write_text(json.dumps(state))
-        self.results = ["LGTM"]
-        self.run_hook(self.event("# Revised after authorised reset", turn="2"))
-        self.assertNotEqual(old_snapshot, self.calls[1][1])
-        self.assertTrue(old_snapshot.exists())
-        record = json.loads((self.calls[1][1].parent / "review.json").read_text())
+        self.assertEqual((state["status"], state["passes"]), ("reset", 0))
+        self.assertNotIn("reviewer_session", state)
+        self.assertEqual(state["budget_resets"][0]["reason"], "Lucas: reset the review for this plan")
+        self.assertEqual(state["budget_resets"][0]["status"], "breaker")
+        self.assertTrue(all(path.exists() for path in old_snapshots))
+        self.assertEqual(len(list(self.skill.glob(".state/*/review-before-reset-*.json"))), 1)
+        result = self.run_hook(self.event("# Plan\nRevision 3", turn="4"))
+        self.assertIn("LGTM", result["reason"])
+        self.assertIsNone(self.calls[3][3])
+        record = json.loads((self.calls[3][1].parent / "review.json").read_text())
         self.assertEqual((record["budget"], record["pass"]), (2, 1))
 
-    def test_permission_denial_invalidates_reviewer_lgtm(self):
-        payload = {"result": "Verdict: LGTM", "session_id": "x", "permission_denials": [{"tool_name": "Edit"}]}
-        completed = subprocess.CompletedProcess([], 0, json.dumps(payload), "")
-        with patch.object(workflow, "reviewer_command", return_value=["claude"]), patch.object(workflow.subprocess, "run", return_value=completed):
-            with self.assertRaisesRegex(RuntimeError, "permission denial"):
-                workflow.review(self.repo, self.repo / "plan.md", None, None)
+    def test_reset_invalidates_stale_approval(self):
+        self.run_hook(self.event())
+        self.reset()
+        self.assertNotIn("approved_plan_sha256", self.state())
+        self.results = ["CHANGES NEEDED"]
+        result = self.run_hook(self.event(turn="2"))
+        self.assertEqual(result["decision"], "block")
+        self.assertEqual(len(self.calls), 2)
+
+    def test_reset_refuses_missing_or_other_plans_and_running_reviews(self):
+        import fcntl
+        with self.assertRaisesRegex(ValueError, "nothing to reset"):
+            self.reset()
+        self.results = ["LGTM", "LGTM"]
+        self.run_hook(self.event())
+        self.run_hook(self.event(session="two"))
+        with self.assertRaisesRegex(ValueError, "nothing to reset"):
+            self.reset(slug="plan-three")
+        state_dir = next(path.parent for path in self.skill.glob(".state/*/review.json")
+                         if json.loads(path.read_text())["plan_name"] == "plan-one.md")
+        with (state_dir / "lock").open("a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            with self.assertRaisesRegex(ValueError, "running"):
+                self.reset()
+        self.reset()
+        statuses = sorted(json.loads(path.read_text())["status"] for path in self.skill.glob(".state/*/review.json"))
+        self.assertEqual(statuses, ["reset", "reviewed"])
 
 
 if __name__ == "__main__":

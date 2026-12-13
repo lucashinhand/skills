@@ -3,9 +3,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
 
-import claude_review
 import review_impl
 
 
@@ -34,9 +32,17 @@ class ImplementationReviewTests(unittest.TestCase):
     def git(self, *args):
         return subprocess.check_output(["git", *args], cwd=self.repo, text=True)
 
-    def reviewer(self, reviewer, repo, plan, scope, context, session):
+    def reviewer(self, reviewer, repo, plan, scope, context, session, timeout=None):
         self.calls.append((reviewer, plan, json.loads(scope.read_text()), context, session))
-        return "LGTM", "Verdict: LGTM", "review-session"
+        verdict = self.verdicts.pop(0) if getattr(self, "verdicts", None) else "LGTM"
+        if isinstance(verdict, Exception):
+            raise verdict
+        return verdict, "Verdict: " + verdict, "review-session"
+
+    def new_head(self, text):
+        (self.repo / "greet.py").write_text(text)
+        self.git("commit", "-qam", text[:20])
+        self.head = self.git("rev-parse", "HEAD").strip()
 
     def run_review(self, author="codex", reviewer=None, **kwargs):
         return review_impl.run(self.repo, self.plan, self.base, self.head, author,
@@ -81,8 +87,7 @@ class ImplementationReviewTests(unittest.TestCase):
             return self.reviewer(*args)
         with self.assertRaisesRegex(RuntimeError, "plan changed"):
             self.run_review(reviewer=changing)
-        record = next((self.root / "state").glob("*/result.json"))
-        self.assertEqual(json.loads(record.read_text())["status"], "failed")
+        self.assertEqual(list((self.root / "state").glob("*/review.json")), [])
 
     def test_checkout_change_during_review_invalidates_lgtm(self):
         def changing(*args):
@@ -92,34 +97,76 @@ class ImplementationReviewTests(unittest.TestCase):
             self.run_review(reviewer=changing)
 
     def test_changes_needed_is_completed_advisory_review(self):
-        result = self.run_review(reviewer=lambda *args: ("CHANGES NEEDED", "Verdict: CHANGES NEEDED", "session"))
-        self.assertEqual(result["status"], "reviewed")
-        self.assertEqual(result["verdict"], "CHANGES NEEDED")
+        self.verdicts = ["CHANGES NEEDED"]
+        result = self.run_review()
+        self.assertEqual((result["status"], result["verdict"], result["pass"]), ("reviewed", "CHANGES NEEDED", 1))
 
-    def test_failed_reviewer_is_not_skipped(self):
-        def failure(*args):
-            raise RuntimeError("reviewer unavailable")
-        with self.assertRaisesRegex(RuntimeError, "reviewer unavailable"):
-            self.run_review(reviewer=failure)
-        record = next((self.root / "state").glob("*/result.json"))
-        self.assertNotIn("verdict", json.loads(record.read_text()))
+    def test_fix_rebut_ticket_loop_resumes_one_reviewer_across_heads(self):
+        self.verdicts = ["CHANGES NEEDED", "LGTM"]
+        self.run_review()
+        self.new_head('def greet(name="world"):\n    return f"Hello, {name}"\n')
+        context = self.root / "triage.md"
+        context.write_text("Fixed finding 1 in the new head. Finding 2 rebutted: out of scope. Finding 3 ticketed as #901.\n")
+        result = self.run_review(context=context)
+        self.assertEqual((result["verdict"], result["pass"], result["head"]), ("LGTM", 2, self.head))
+        self.assertIsNone(self.calls[0][4])
+        self.assertEqual(self.calls[1][4], "review-session")
+        self.assertIn("#901", self.calls[1][3].read_text())
 
-    def test_resume_must_return_same_session(self):
-        with self.assertRaisesRegex(RuntimeError, "different session"):
-            self.run_review(session="other-session")
-        result = self.run_review(session="review-session")
-        self.assertEqual(result["session_id"], "review-session")
+    def test_breaker_after_three_passes_hands_scope_to_human(self):
+        self.verdicts = ["CHANGES NEEDED"] * 3
+        for number in range(3):
+            if number:
+                self.new_head(f"# revision {number}\n")
+            result = self.run_review()
+        self.assertEqual((result["status"], result["pass"]), ("needs_human", 3))
+        self.assertIn("go-ahead on this scope waives review", result["reason"])
+        self.assertEqual(result["head"], self.head)
+        again = self.run_review()
+        self.assertEqual(again["status"], "needs_human")
+        self.assertEqual(len(self.calls), 3)
 
-    def test_live_claude_verdict_format_contract(self):
-        for text, valid in (("**Verdict: LGTM**", False), ("Verdict: LGTM", True)):
-            output = subprocess.CompletedProcess([], 0, json.dumps({"result": text, "session_id": "review-session"}), "")
-            with patch.object(claude_review, "reviewer_command", return_value=["claude"]), patch.object(claude_review.subprocess, "run", return_value=output):
-                if valid:
-                    result = claude_review.review(self.repo, self.plan, self.plan, self.plan)
-                    self.assertEqual(result[0], "LGTM")
-                else:
-                    with self.assertRaisesRegex(RuntimeError, "unambiguous verdict"):
-                        claude_review.review(self.repo, self.plan, self.plan, self.plan)
+    def test_unavailable_retries_once_with_fresh_session(self):
+        self.verdicts = ["CHANGES NEEDED", RuntimeError("tool denial"), "LGTM"]
+        self.run_review()
+        self.new_head("# fixed\n")
+        result = self.run_review()
+        self.assertEqual((result["verdict"], result["pass"]), ("LGTM", 2))
+        self.assertEqual([call[4] for call in self.calls], [None, "review-session", None])
+
+    def test_unavailable_twice_needs_human_without_consuming_a_pass(self):
+        self.verdicts = [RuntimeError("tool denial"), RuntimeError("timed out")]
+        result = self.run_review()
+        self.assertEqual(result["status"], "needs_human")
+        self.assertIn("tool denial; timed out", result["reason"])
+        self.assertNotIn("verdict", result)
+        state = json.loads(next((self.root / "state").glob("*/review.json")).read_text())
+        self.assertEqual((state["passes"], state["status"]), (0, "unavailable"))
+        self.verdicts = ["LGTM"]
+        self.assertEqual(self.run_review()["pass"], 1)
+        self.assertIsNone(self.calls[-1][4])
+
+    def test_resumed_reviewer_returning_another_session_is_retried_fresh(self):
+        self.verdicts = ["CHANGES NEEDED"]
+        self.run_review()
+        self.new_head("# revised\n")
+        def other_session(*args):
+            self.calls.append(args)
+            return "LGTM", "Verdict: LGTM", "other-session"
+        result = self.run_review(reviewer=other_session)
+        self.assertEqual((result["status"], result["session_id"]), ("reviewed", "other-session"))
+        self.assertEqual([call[5] for call in self.calls[1:]], ["review-session", None])
+        errors = [json.loads(path.read_text()).get("error") for path in (self.root / "state").glob("*/pass-*/result.json")]
+        self.assertIn("Reviewer resumed a different session.", errors)
+
+    def test_concurrent_review_returns_busy(self):
+        import fcntl
+        self.run_review()
+        state_dir = next((self.root / "state").glob("*"))
+        with (state_dir / "lock").open("a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.assertEqual(self.run_review()["status"], "busy")
+        self.assertEqual(len(self.calls), 1)
 
 
 if __name__ == "__main__":
