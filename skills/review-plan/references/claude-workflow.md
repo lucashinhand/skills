@@ -15,7 +15,7 @@ newlines. Each pass reviews a separate snapshot; approval requires the snapshot,
 exported copy and native source still to match the submitted SHA-256. Evidence
 and progress reporting follow [the shared workflow](codex-workflow.md).
 
-The shared loop runs the pinned `review.codex` model (default GPT-6.3 Astra/xhigh,
+The shared loop runs the pinned `review.codex` model (default GPT-6.3 Astra/high,
 with `explorer.codex` GPT-6 Luna/xhigh explorers) under subscription
 authentication and an enforced read-only tool surface. Revisions reuse the
 reviewer and three-pass budget keyed by the checkout root and filename. The root

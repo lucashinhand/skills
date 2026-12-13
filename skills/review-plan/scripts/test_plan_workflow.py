@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import shlex
 import os
 from pathlib import Path
 import subprocess
@@ -205,8 +206,9 @@ class PlanWorkflowTests(unittest.TestCase):
         self.assertNotIn("decision", result)
         self.assertNotIn("continue", result)
         self.assertIn("Approving this plan waives review", result["systemMessage"])
-        self.assertIn("reset --codex-slug plan-one", result["systemMessage"])
-        self.assertIn(f"--repo {self.repo}", result["systemMessage"])
+        command = next(line for line in result["systemMessage"].splitlines() if line.startswith("python3 "))
+        self.assertEqual(shlex.split(command)[2:], ["reset", "--codex-slug", "plan-one", "--repo", str(self.repo),
+                                                    "--reason", "<why>"])
         self.assertEqual(self.state()["status"], "breaker")
         self.assertTrue(self.calls[0][1].exists())
         fourth = self.run_hook(self.event("# Plan\nFourth revision", turn="4"))

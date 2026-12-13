@@ -58,7 +58,7 @@ class ConsultTests(unittest.TestCase):
         self.claude_transcript()
         result = self.run_consult()
         self.assertEqual(result["status"], "consulted")
-        self.assertEqual(result["consultant"], "codex gpt-6.3-astra/xhigh")
+        self.assertEqual(result["consultant"], "codex gpt-6.3-astra/high")
         self.assertEqual(self.calls[0][4], "advisor.codex")
         context = (self.calls[0][2] / "context.md").read_text()
         self.assertTrue(context.startswith("# Question\n\nGate or evidence?"))
