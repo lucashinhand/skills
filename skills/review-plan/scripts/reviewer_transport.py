@@ -14,11 +14,11 @@ import subprocess
 import tomllib
 
 DEFAULT_MODELS = {
-    "review.codex": ("gpt-6.3-astra", "xhigh"),
+    "review.codex": ("gpt-6.3-astra", "high"),
     "review.claude": ("claude-opus-5-5", "xhigh"),
     "explorer.codex": ("gpt-6-luna", "xhigh"),
     "explorer.claude": ("claude-haiku-5-5", "xhigh"),
-    "advisor.codex": ("gpt-6.3-astra", "xhigh"),
+    "advisor.codex": ("gpt-6.3-astra", "high"),
     "advisor.claude": ("claude-fable-5-2", "high"),
 }
 MODELS_FILE = Path(".agents") / "models.toml"

@@ -6,6 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -175,8 +176,9 @@ LEGACY_STATUS = {"failed": "unavailable", "paused": "breaker"}
 
 
 def reset_command(skill, repo, slug, native_path):
-    identity = f"--claude-plan {native_path}" if native_path else f"--codex-slug {slug}"
-    return f'python3 {skill.resolve() / "scripts" / "plan_workflow.py"} reset {identity} --repo {repo} --reason "<why>"'
+    identity = ["--claude-plan", str(native_path)] if native_path else ["--codex-slug", slug]
+    return shlex.join(["python3", str(skill.resolve() / "scripts" / "plan_workflow.py"), "reset", *identity,
+                       "--repo", str(repo), "--reason", "<why>"])
 
 
 def waiver(message, native):
@@ -255,8 +257,10 @@ def review_plan(repo, slug, text, plan, context, turn, skill, run_review, review
             same_bytes = state.get("submitted_plan_sha256") == hashlib.sha256(exported).hexdigest()
             if unchanged and same_bytes and status == "unavailable" and state.get("unavailable_attempts", 0) >= 2:
                 return waiver(f"⚠️ {reviewer_name} review unavailable: {state.get('unavailable_reason')}. Approving this plan waives review.\n{evidence_message(state, path, state_file)}", native)
-            if not unchanged:
+            if not same_bytes:
+                # New bytes get their own retry before any waiver.
                 state["unavailable_attempts"] = 0
+            if not unchanged:
                 state.pop("retry_context", None)
             elif status == "unavailable" and state.get("retry_context"):
                 # A retry is a resubmitted plan; replay the pushback the failed attempt carried.

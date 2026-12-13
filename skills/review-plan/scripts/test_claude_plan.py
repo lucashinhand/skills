@@ -1,5 +1,6 @@
 import json
 import os
+import shlex
 from pathlib import Path
 import subprocess
 import tempfile
@@ -173,7 +174,8 @@ class ClaudePlanTests(unittest.TestCase):
         self.plan.write_bytes(b"# Plan\r\nLine\r\n")
         result = self.run_hook({**self.event, "tool_use_id": "tool-3"})
         self.assertEqual(len(self.calls), 3, "changed bytes must be reviewed, not waived from old evidence")
-        self.assertEqual(result["hookSpecificOutput"]["permissionDecision"], "ask")
+        self.assertEqual(result["hookSpecificOutput"]["permissionDecision"], "deny", "new bytes get their own retry")
+        self.assertIn("Call ExitPlanMode again", result["systemMessage"])
 
     def test_missing_plan_file_names_the_path_and_guesses_nothing(self):
         gone = self.repo / "gone" / "teleported-plan.md"
@@ -207,7 +209,7 @@ class ClaudePlanTests(unittest.TestCase):
             result = self.run_hook()
         self.assertEqual(result["hookSpecificOutput"]["permissionDecision"], "ask")
         self.assertIn("changes outstanding", result["systemMessage"])
-        self.assertIn(f"reset --claude-plan {self.plan}", result["systemMessage"])
+        self.assertIn(shlex.join(["reset", "--claude-plan", str(self.plan)]), result["systemMessage"])
         self.plan.write_text("# Fourth revision\n")
         fourth = self.run_hook()
         self.assertEqual(fourth["hookSpecificOutput"]["permissionDecision"], "ask")

@@ -253,7 +253,7 @@ class ModelsTests(unittest.TestCase):
     def test_defaults_when_file_absent(self):
         models, pinned = transport.load_models(self.repo)
         self.assertFalse(pinned)
-        self.assertEqual(models["review.codex"], ("gpt-6.3-astra", "xhigh"))
+        self.assertEqual(models["review.codex"], ("gpt-6.3-astra", "high"))
         self.assertEqual(models["explorer.codex"], ("gpt-6-luna", "xhigh"))
 
     def test_set_round_trips_and_preserves_other_roles(self):
