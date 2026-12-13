@@ -105,6 +105,9 @@ ERRNO_DENIAL = re.compile(r"(?:: |\] )(?:operation not permitted|permission deni
 # exec_command called outside code mode returns a text header, not a JSON chunk.
 PLAIN_EXEC = re.compile(r"^Process exited with code (\d+)$.*?^Output:\n(.*)", re.M | re.S)
 TRUNCATED_FAILURE = re.compile(r'"exit_code":\s*[1-9]')
+MISSING_EXECUTABLE = (126, 127)
+TIMED_OUT = re.compile(r"timed? ?out|deadline exceeded", re.I)
+NOT_FOUND = re.compile(r"not found|does not exist|no such|\b404\b", re.I)
 
 
 def first_line(text):
@@ -153,6 +156,8 @@ def tool_failure(blocks):
         denied_command = result.get("exit_code") not in (0, None) and ERRNO_DENIAL.search(str(result.get("output", "")))
         if denied_command:
             return "Reviewer tool denial; review unavailable."
+        if result.get("exit_code") in MISSING_EXECUTABLE:
+            return "Reviewer tool unavailable; review unavailable."
     return None
 
 
@@ -162,13 +167,20 @@ def classify(item):
         return None
     kind = item.get("type")
     if kind == "command_execution" and item.get("exit_code") is not None:
+        if item["exit_code"] in MISSING_EXECUTABLE:
+            return "Reviewer tool unavailable"
         denied = ERRNO_DENIAL.search(str(item.get("aggregated_output", "")))
         return "Reviewer tool denial" if denied else "ordinary"
     if kind == "mcp_tool_call":
         error = item.get("error")
         text = error.get("message", "") if isinstance(error, dict) else str(error or "")
         text = text or "".join(part.get("text", "") for part in (item.get("result") or {}).get("content") or [])
-        return "Reviewer tool failed" if REFUSAL.search(first_line(text)) else "ordinary"
+        if REFUSAL.search(first_line(text)):
+            return "Reviewer tool failed"
+        if TIMED_OUT.search(text):
+            return "Reviewer tool timed out"
+        # A missing file or issue is an exploratory answer; anything else is unknown.
+        return "ordinary" if NOT_FOUND.search(text) else "unexplained"
     return "unexplained"
 
 

@@ -310,6 +310,10 @@ def review_plan(repo, slug, text, plan, context, turn, skill, run_review, review
                          retry_context=context)
             attempt.update(outcome="unavailable", error=str(error), completed_at=datetime.now(timezone.utc).isoformat())
             write_attempt(attempt_dir, attempt, state_file, state)
+            # A waiver may only cover the exact bytes that were submitted.
+            if any(not current.is_file() or current.read_bytes() != submitted
+                   for current in [path] + ([Path(native_path)] if native_path else [])):
+                return warning(f"{reviewer_name} review unavailable ({error}), and the plan changed meanwhile. Submit the current plan for review.")
             if attempts >= 2:
                 return waiver(f"⚠️ {reviewer_name} review unavailable: {error}. Approving this plan waives review.\n{evidence_message(state, path, state_file)}", native)
             retry = (f"{reviewer_name} review unavailable: {error}. No pass used. "
