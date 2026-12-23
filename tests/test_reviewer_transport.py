@@ -199,11 +199,11 @@ class CommandTests(unittest.TestCase):
 
     def test_claude_command_is_read_only_and_pinned(self):
         with patch.dict(os.environ, {}, clear=True), patch.object(transport.shutil, "which", return_value="/bin/claude"):
-            command = transport.claude_command("review", "s", "claude-opus-5-5", "xhigh", ["/skill"])
+            command = transport.claude_command("review", "s", "claude-opus-5-6", "xhigh", ["/skill"])
         self.assertIn("--safe-mode", command)
         self.assertEqual(command[command.index("--tools") + 1], "Read,Glob,Grep")
         self.assertEqual(command[command.index("--permission-mode") + 1], "plan")
-        self.assertEqual(command[command.index("--model") + 1], "claude-opus-5-5")
+        self.assertEqual(command[command.index("--model") + 1], "claude-opus-5-6")
         self.assertEqual(command[-2:], ["--resume", "s"])
 
     def test_explorer_role_is_read_only_and_bans_lat_search(self):
@@ -243,6 +243,45 @@ class RunTests(unittest.TestCase):
                     with self.assertRaisesRegex(transport.ReviewUnavailable, "unambiguous"):
                         transport.verdict_of(text)
 
+    def routed(self, **kwargs):
+        """Run one stubbed Claude turn; return its command and environment."""
+        completed = subprocess.CompletedProcess([], 0, json.dumps({"result": "ok", "session_id": "x"}), "")
+        with patch.dict(os.environ, {"KEEP": "me"}, clear=True), \
+                patch.object(transport.shutil, "which", return_value="/bin/claude"), \
+                patch.object(transport.subprocess, "run", return_value=completed) as run:
+            transport.run_claude(self.repo, "Q", **kwargs)
+        return run.call_args.args[0], run.call_args.kwargs["env"]
+
+    def assert_routed(self, command, model, effort):
+        self.assertEqual(command[command.index("--model") + 1], model)
+        self.assertEqual(command[command.index("--effort") + 1], effort)
+
+    def test_claude_default_routing_binds_the_explorer_alias(self):
+        tools = "Read,Glob,Grep,Agent"
+        command, env = self.routed(role="advisor.claude", tools=tools)
+        self.assert_routed(command, "claude-opus-5-6", "xhigh")
+        self.assertIn('model "sonnet" (claude-sonnet-5-6) and effort "medium"', command[2])
+        self.assertEqual(env, {"KEEP": "me", "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-5-6"})
+        self.assertEqual(command[command.index("--tools") + 1], tools)
+        self.assertEqual(command[command.index("--permission-mode") + 1], "plan")
+
+    def test_claude_overridden_routing_wins_over_defaults(self):
+        (self.repo / ".agents").mkdir()
+        (self.repo / ".agents" / "models.toml").write_text(
+            '[advisor.claude]\nmodel = "claude-fable-5-2"\neffort = "high"\n'
+            '[explorer.claude]\nmodel = "claude-haiku-5-5"\neffort = "low"\n')
+        command, env = self.routed(role="advisor.claude", tools="Read,Glob,Grep,Agent")
+        self.assert_routed(command, "claude-fable-5-2", "high")
+        self.assertIn('model "haiku" (claude-haiku-5-5) and effort "low"', command[2])
+        self.assertEqual(env, {"KEEP": "me", "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-haiku-5-5"})
+
+    def test_claude_review_without_agent_has_no_explorer(self):
+        command, env = self.routed()
+        self.assert_routed(command, "claude-opus-5-6", "xhigh")
+        self.assertNotIn("sub-agents", command[2])
+        self.assertEqual(env, {"KEEP": "me"})
+        self.assertEqual(command[command.index("--tools") + 1], "Read,Glob,Grep")
+
 
 class ModelsTests(unittest.TestCase):
     def setUp(self):
@@ -255,13 +294,17 @@ class ModelsTests(unittest.TestCase):
         self.assertFalse(pinned)
         self.assertEqual(models["review.codex"], ("gpt-6.3-astra", "high"))
         self.assertEqual(models["explorer.codex"], ("gpt-6-luna", "xhigh"))
+        self.assertEqual(models["advisor.codex"], ("gpt-6.3-astra", "high"))
+        self.assertEqual(models["review.claude"], ("claude-opus-5-6", "xhigh"))
+        self.assertEqual(models["advisor.claude"], ("claude-opus-5-6", "xhigh"))
+        self.assertEqual(models["explorer.claude"], ("claude-sonnet-5-6", "medium"))
 
     def test_set_round_trips_and_preserves_other_roles(self):
         transport.save_model(self.repo, "review.codex", "gpt-7-astra", "high")
         models, pinned = transport.load_models(self.repo)
         self.assertTrue(pinned)
         self.assertEqual(models["review.codex"], ("gpt-7-astra", "high"))
-        self.assertEqual(models["advisor.claude"], ("claude-fable-5-2", "high"))
+        self.assertEqual(models["advisor.claude"], ("claude-opus-5-6", "xhigh"))
         transport.save_model(self.repo, "advisor.claude", "claude-fable-6", "high")
         self.assertEqual(transport.load_models(self.repo)[0]["review.codex"], ("gpt-7-astra", "high"))
 
@@ -270,7 +313,7 @@ class ModelsTests(unittest.TestCase):
         (self.repo / ".agents" / "models.toml").write_text('[review.codex]\nmodel = "x"\neffort = "low"\n')
         models, _ = transport.load_models(self.repo)
         self.assertEqual(models["review.codex"], ("x", "low"))
-        self.assertEqual(models["review.claude"], ("claude-opus-5-5", "xhigh"))
+        self.assertEqual(models["review.claude"], ("claude-opus-5-6", "xhigh"))
 
     def test_unknown_role_or_unsafe_value_refused(self):
         for args in (("reviewer.codex", "m", "high"), ("review.codex", 'm"\n[x]', "high")):

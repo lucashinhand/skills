@@ -11,7 +11,7 @@ to evade the review limit. Slugs use lowercase letters, digits and single hyphen
 at most 80 characters. Missing or ambiguous markers pause visibly.
 The hook owns all writes and reviewer bookkeeping; the planning agent remains read-only.
 
-The hook invokes the subscription-authenticated Claude CLI (pinned `review.claude`, default claude-opus-5-5/xhigh)
+The hook invokes the subscription-authenticated Claude CLI (pinned `review.claude`, default claude-opus-5-6/xhigh)
 with only Read, Glob and Grep, safe/restricted mode, no MCP and no project hooks.
 This initial integration reviews local repository evidence only. If GitHub context
 is essential and absent from the plan, request it; never silently treat it as checked.

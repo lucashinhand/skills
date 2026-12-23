@@ -15,11 +15,11 @@ import tomllib
 
 DEFAULT_MODELS = {
     "review.codex": ("gpt-6.3-astra", "high"),
-    "review.claude": ("claude-opus-5-5", "xhigh"),
+    "review.claude": ("claude-opus-5-6", "xhigh"),
     "explorer.codex": ("gpt-6-luna", "xhigh"),
-    "explorer.claude": ("claude-haiku-5-5", "xhigh"),
+    "explorer.claude": ("claude-sonnet-5-6", "medium"),
     "advisor.codex": ("gpt-6.3-astra", "high"),
-    "advisor.claude": ("claude-fable-5-2", "high"),
+    "advisor.claude": ("claude-opus-5-6", "xhigh"),
 }
 MODELS_FILE = Path(".agents") / "models.toml"
 DEFAULTS_NOTE = "Using default reviewer models; ask to pin them in .agents/models.toml."
@@ -342,14 +342,17 @@ def claude_command(prompt, session, model, effort, add_dirs=(), tools="Read,Glob
 def run_claude(repo, prompt, session=None, role="review.claude", add_dirs=(), tools="Read,Glob,Grep", timeout=ATTEMPT_SECONDS):
     """Run one read-only Claude turn; return (final message, session)."""
     models, _ = load_models(repo)
+    environment = dict(os.environ)
     if "Agent" in tools.split(","):
         explorer, effort = models["explorer.claude"]
         family = explorer.removeprefix("claude-").split("-")[0]
+        # Agent takes a family alias, not a model ID; bind the alias to the pin.
+        environment[f"ANTHROPIC_DEFAULT_{family.upper()}_MODEL"] = explorer
         prompt += (f" For broad repository sweeps, dispatch read-only Agent sub-agents with model "
                    f'"{family}" ({explorer}) and effort "{effort}"; verify what they report before relying on it.')
     try:
         result = subprocess.run(claude_command(f"{prompt} {LAT_RULE}", session, *models[role], add_dirs, tools),
-                                cwd=repo, capture_output=True, encoding="utf-8", timeout=timeout)
+                                cwd=repo, env=environment, capture_output=True, encoding="utf-8", timeout=timeout)
     except subprocess.TimeoutExpired as error:
         raise ReviewUnavailable(f"Claude did not finish within {timeout} s.") from error
     if result.returncode:

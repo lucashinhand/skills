@@ -83,7 +83,7 @@ class ConsultTests(unittest.TestCase):
         ]
         rollout.write_text("\n".join(json.dumps(row) for row in rows))
         result = self.run_consult()
-        self.assertEqual(result["consultant"], "claude claude-fable-5-2/high")
+        self.assertEqual(result["consultant"], "claude claude-opus-5-6/xhigh")
         self.assertEqual(self.calls[0][4:], ("advisor.claude", "Read,Glob,Grep,Agent"))
         context = (self.calls[0][2][0] / "context.md").read_text()
         self.assertIn("USER: Fix the hook.", context)
