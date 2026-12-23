@@ -91,23 +91,13 @@ class ConsultTests(unittest.TestCase):
         self.assertNotIn("SECRET", context)
         self.assertNotIn("system rules", context)
 
-    def test_unavailable_recommends_advisor(self):
+    def test_unavailable_reports_the_reason(self):
         self.claude_transcript()
         def broken(*args, **kwargs):
             raise transport.ReviewUnavailable("Codex CLI unavailable; no fallback used.")
         result = consult.consult("Q?", cwd=self.repo, run_codex=broken)
         self.assertEqual(result["status"], "unavailable")
-        self.assertEqual(result["fallback"], "Use /advisor instead.")
-
-    def test_codex_fallback_is_not_the_claude_only_advisor(self):
-        os.environ["CODEX_THREAD_ID"] = "thread-1"
-        def broken(*args, **kwargs):
-            raise transport.ReviewUnavailable("Claude CLI unavailable.")
-        brief = self.root / "brief.md"
-        brief.write_text("Context.")
-        result = consult.consult("Q?", brief=brief, cwd=self.repo, run_claude=broken)
-        self.assertIn("Codex has no native /advisor", result["fallback"])
-        self.assertIn("advisor.codex", result["fallback"])
+        self.assertIn("Codex CLI unavailable", result["reason"])
 
     def test_no_transcript_needs_a_brief(self):
         os.environ["CLAUDE_CODE_SESSION_ID"] = "missing"
