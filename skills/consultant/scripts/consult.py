@@ -18,10 +18,9 @@ import reviewer_transport as transport
 SKILL = Path(__file__).resolve().parent.parent
 TRANSCRIPT_CHARS = 60_000
 INPUT_CHARS = 300
-# Codex has no native /advisor, so its in-house fallback is a pinned subagent.
-FALLBACK = {"claude": "Use /advisor instead.",
-            "codex": "Codex has no native /advisor: spawn one read-only advisor subagent on the "
-                     "advisor.codex pin in .agents/models.toml with the same question, or proceed on your own judgement."}
+FALLBACK = {author: f"Spawn one read-only advisor subagent on the advisor.{author} pin in .agents/models.toml "
+                    "with the same question, or proceed on your own judgement."
+            for author in ("claude", "codex")}
 
 
 def author_harness():

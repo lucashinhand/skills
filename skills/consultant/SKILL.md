@@ -1,24 +1,22 @@
 ---
 name: consultant
-description: Get an outside, cross-model expert opinion at key moments, without being asked. Consult before committing to a hard-to-reverse approach (architecture, data shape, an ADR, a shared contract), when you are stuck or an error keeps recurring after /advisor, before pushing back on a reviewer or the user, and before declaring something impossible. At most twice per task. Advice only, never approval. If the other vendor's CLI is unavailable, use /advisor instead (in Codex, which has no native /advisor, an advisor subagent).
+description: Get an outside, cross-model expert opinion at key moments, without being asked. Consult before committing to a hard-to-reverse approach (architecture, data shape, an ADR, a shared contract), when you are stuck or an error keeps recurring, before pushing back on a reviewer or the user, and before declaring something impossible. At most twice per task. Advice only, never approval. If the other vendor's CLI is unavailable, use an in-house advisor subagent instead.
 ---
 
 # Consultant
 
-`/advisor` is in-house: a stronger Claude reads this conversation and whispers
-advice. A consultant is external: the *other* vendor's model (Codex for a Claude
+A consultant is external: the *other* vendor's model (Codex for a Claude
 session, Claude for a Codex session) reads this conversation, explores the
 repository read-only with its own explorers, and returns a recommendation. Use it
 for the few decisions where a different model's blind spots are worth minutes.
 
 ## When
 
-You decide, as `/advisor` does: there is no schedule. Consult when:
+You decide: there is no schedule. Consult when:
 
 - **A fork is hard to reverse:** two or more viable approaches and the choice
   shapes architecture, data, an ADR or a contract others depend on.
-- **You are stuck:** the same error keeps recurring, or two attempts failed, and
-  `/advisor` has not unblocked you.
+- **You are stuck:** the same error keeps recurring, or two attempts failed.
 - **You are about to disagree:** pushing back on a reviewer finding or on the
   user's stated direction.
 - **You are about to say "impossible":** test the claim against an outside view first.
@@ -39,8 +37,8 @@ every tool output dropped. Add `--brief <file>` only to focus a narrow question.
 `--resume <session_id>` asks a follow-up in the same consultation.
 
 The output is JSON. `consulted` carries `answer` and `answer_path`. `unavailable`
-carries the reason and a `fallback`: `/advisor` in Claude, or in Codex, which has
-no native `/advisor`, one read-only advisor subagent on the `advisor.codex` pin.
+carries the reason and a `fallback`: one read-only advisor subagent on your own
+vendor's pin, `advisor.claude` in Claude or `advisor.codex` in Codex.
 Do that and carry on. A consultation never blocks work.
 
 ## Using the answer
