@@ -1,6 +1,6 @@
 ---
 name: consultant
-description: Get an outside, cross-model expert opinion at key moments, without being asked. Consult before committing to a hard-to-reverse approach (architecture, data shape, an ADR, a shared contract), when you are stuck or an error keeps recurring, before pushing back on a reviewer or the user, and before declaring something impossible. At most twice per task. Advice only, never approval. If the other vendor's CLI is unavailable, use an in-house advisor subagent instead.
+description: Get an outside, cross-model expert opinion at key moments, without being asked. Consult before committing to a hard-to-reverse approach (architecture, data shape, an ADR, a shared contract), when you are stuck or an error keeps recurring, before pushing back on a reviewer or the user, and before declaring something impossible. At most twice per task. Advice only, never approval. If the other vendor's CLI is unavailable, carry on without it.
 ---
 
 # Consultant
@@ -37,9 +37,9 @@ every tool output dropped. Add `--brief <file>` only to focus a narrow question.
 `--resume <session_id>` asks a follow-up in the same consultation.
 
 The output is JSON. `consulted` carries `answer` and `answer_path`. `unavailable`
-carries the reason and a `fallback`: one read-only advisor subagent on your own
-vendor's pin, `advisor.claude` in Claude or `advisor.codex` in Codex.
-Do that and carry on. A consultation never blocks work.
+carries the reason: say so and carry on with your own judgement. There is no
+in-house substitute, because the value is the other vendor's view. A consultation
+never blocks work.
 
 ## Using the answer
 
