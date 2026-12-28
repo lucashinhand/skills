@@ -1,0 +1,8 @@
+{
+  "name": "required-skills",
+  "private": true,
+  "skills": [
+    "mattpocock/skills@grilling",
+    "mattpocock/skills@domain-modeling"
+  ]
+}

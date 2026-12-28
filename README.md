@@ -1,18 +1,25 @@
 # skills
 
-My agent skills for Claude Code and Codex: `pickup`, `review-plan`, `review-impl`, `consultant`, `tugboat` and `sync-external-skills`.
+My agent skills for Claude Code and Codex: `pickup`, `review-plan`, `review-impl`, `consultant` and `tugboat`. Two more install skills by other authors, which stay in their authors' repositories:
 
-`/pickup` also depends on skills by [Matt Pocock](https://github.com/mattpocock/skills). Like any dependency, they are listed here and installed from their author. The list is [`skills/sync-external-skills/package.json`](skills/sync-external-skills/package.json).
+- **`/setup-lucashinhand-skills`:** the ones mine can't work without ([list](skills/setup-lucashinhand-skills/package.json)). `/pickup` uses them for its grillings.
+- **`/handpicked`:** the ones I like and recommend ([list](skills/handpicked/package.json)).
 
-Once my skills are installed, `/sync-external-skills` checks what you have and gives you the right command for the external ones. The commands below do the same by hand.
+Both check what you have and give you the right command to run. All of these are by [Matt Pocock](https://github.com/mattpocock/skills) today. The commands below do the same by hand.
 
 ## Install globally
 
 This makes the skills available in every repository on your machine, including this one, which only holds their source:
 
 ```sh
+# Mine
 npx skills add lucashinhand/skills -g -s '*' -a claude-code codex -y
-npx skills add mattpocock/skills -g -s grilling domain-modeling grill-me grill-with-docs -a claude-code codex -y
+
+# Required by mine
+npx skills add mattpocock/skills -g -s grilling domain-modeling -a claude-code codex -y
+
+# Handpicked, optional
+npx skills add mattpocock/skills -g -s handoff grill-me grill-with-docs wait-what wizard diagnosing-bugs retro writing-for-agents -a claude-code codex -y
 ```
 
 To update:
@@ -28,26 +35,24 @@ In Claude Code, a global skill overrides a project skill with the same name, eve
 
 ## Install in a project
 
-Do this to pin a version for a repository, or to use the skills in cloud sessions, which only get what is committed. Add the external skills to the project's root `package.json`:
+Do this to pin a version for a repository, or to use the skills in cloud sessions, which only get what is committed. Add the required skills to the project's root `package.json`, and any handpicked ones you want:
 
 ```json
 "skills": [
   "mattpocock/skills@grilling",
-  "mattpocock/skills@domain-modeling",
-  "mattpocock/skills@grill-me",
-  "mattpocock/skills@grill-with-docs"
+  "mattpocock/skills@domain-modeling"
 ]
 ```
 
-Then install both sets, and commit the result:
+Then install mine and the listed ones, and commit the result:
 
 ```sh
 npx skills add lucashinhand/skills -s '*' -a claude-code codex -y
 npx skills sync -a claude-code codex -y --no-gitignore
 ```
 
-To update the external ones, run `npx skills update grilling domain-modeling grill-me grill-with-docs -p`.
+To update the listed ones, run `npx skills update <skills> -p`, because `sync` doesn't fetch newer versions.
 
 ## Add an external skill
 
-Add it to the list and to the commands above, then run `python3 -m unittest discover tests`, which checks that they match.
+Add it to one of the two lists and to the matching command above, then run `python3 -m unittest discover tests`, which checks that they match.

@@ -26,7 +26,7 @@ description: Pick up a ticket and start a working session. Invoked via /pickup w
    - **Grill with docs:** run `grilling` together with `domain-modeling`. The repository's own conventions win: if its glossary is in `CONTEXT.md` or `CONTEXT-MAP.md`, use those instead of `GLOSSARY.md` and `GLOSSARY-MAP.md`, and if it keeps superseded ADRs, don't delete them.
    - **Plan and implement:** go straight to the plan.
 
-   If `grilling` or `domain-modeling` is missing or won't start, say so and point the user to `/sync-external-skills`.
+   If `grilling` or `domain-modeling` is missing or won't start, say so and point the user to `/setup-lucashinhand-skills`.
 
 Every mode ends in a plan. Choosing a mode is not approval to build: write no code until the user explicitly approves the plan. If planning changed anything in the playback, or left something undecided, say so when you ask for approval.
 
