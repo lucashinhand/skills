@@ -24,7 +24,8 @@ def git(*args):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as checkout:
-        git("clone", "--quiet", "--depth", "1", UPSTREAM, checkout)
+        # Links check out as text files, so a planted one can't copy a private local file in here.
+        git("clone", "--quiet", "--depth", "1", "-c", "core.symlinks=false", UPSTREAM, checkout)
         commit = git("-C", checkout, "rev-parse", "HEAD")
         sources = [Path(checkout) / "skills" / skill for skill in SKILLS]
         missing = [str(source.relative_to(checkout)) for source in sources if not (source / "SKILL.md").is_file()]
