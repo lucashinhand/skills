@@ -1,0 +1,10 @@
+{
+  "name": "external-skills",
+  "private": true,
+  "skills": [
+    "mattpocock/skills@grilling",
+    "mattpocock/skills@domain-modeling",
+    "mattpocock/skills@grill-me",
+    "mattpocock/skills@grill-with-docs"
+  ]
+}

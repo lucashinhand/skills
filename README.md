@@ -1,9 +1,10 @@
 # skills
 
-The one home for my agent skills, for Claude Code and Codex. A skill from elsewhere moves in once it proves useful.
+My agent skills for Claude Code and Codex: `pickup`, `review-plan`, `review-impl`, `consultant`, `tugboat` and `sync-external-skills`.
 
-- **Mine:** `pickup`, `review-plan`, `review-impl`, `consultant` and `tugboat`.
-- **From [mattpocock/skills](https://github.com/mattpocock/skills):** `grilling`, `domain-modeling`, `grill-me` and `grill-with-docs`. `/pickup` uses the first two.
+`/pickup` also depends on skills by [Matt Pocock](https://github.com/mattpocock/skills). Like any dependency, they are listed here and installed from their author. The list is [`skills/sync-external-skills/package.json`](skills/sync-external-skills/package.json).
+
+Once my skills are installed, `/sync-external-skills` checks what you have and gives you the right command for the external ones. The commands below do the same by hand.
 
 ## Install globally
 
@@ -11,29 +12,42 @@ This makes the skills available in every repository on your machine, including t
 
 ```sh
 npx skills add lucashinhand/skills -g -s '*' -a claude-code codex -y
+npx skills add mattpocock/skills -g -s grilling domain-modeling grill-me grill-with-docs -a claude-code codex -y
 ```
 
-To update after a change lands here:
+To update:
 
 ```sh
 npx skills update -g --source lucashinhand/skills --discover
+npx skills update -g --source mattpocock/skills
 ```
+
+`--discover` also installs skills that are new in a source, so only use it with mine.
 
 In Claude Code, a global skill overrides a project skill with the same name, even when the project pins a different version. Keep the global copies up to date, or the project's version won't be the one that runs.
 
 ## Install in a project
 
-Do this to pin a version for a repository, or to use the skills in cloud sessions, which only get what is committed:
+Do this to pin a version for a repository, or to use the skills in cloud sessions, which only get what is committed. Add the external skills to the project's root `package.json`:
+
+```json
+"skills": [
+  "mattpocock/skills@grilling",
+  "mattpocock/skills@domain-modeling",
+  "mattpocock/skills@grill-me",
+  "mattpocock/skills@grill-with-docs"
+]
+```
+
+Then install both sets, and commit the result:
 
 ```sh
 npx skills add lucashinhand/skills -s '*' -a claude-code codex -y
+npx skills sync -a claude-code codex -y --no-gitignore
 ```
 
-## Update Matt Pocock's skills
+To update the external ones, run `npx skills update grilling domain-modeling grill-me grill-with-docs -p`.
 
-```sh
-python3 scripts/sync_upstream.py
-python3 -m unittest discover tests
-```
+## Add an external skill
 
-Review the diff, merge it, then update the global install.
+Add it to the list and to the commands above, then run `python3 -m unittest discover tests`, which checks that they match.
