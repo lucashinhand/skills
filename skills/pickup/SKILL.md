@@ -21,7 +21,10 @@ description: Pick up a ticket and start a working session. Invoked via /pickup w
    - **Grill with docs:** human steer worth recording in an ADR for future sessions.
    - **Plan and implement:** there is enough here. Say in the option that choosing it accepts your recommendations.
 6. If the user corrects the playback, restate what changed, redo the recommendation and ask again.
-7. Run `/grill-me` or `/grill-with-docs` on the open questions, or go straight to the plan. Questions belong in a grilling and nowhere else.
+7. Run the chosen mode. Questions belong in a grilling and nowhere else:
+   - **Grill me:** run the `grilling` skill on the open questions.
+   - **Grill with docs:** run `grilling` together with `domain-modeling`. The repository's own conventions win: if its glossary is in `CONTEXT.md` or `CONTEXT-MAP.md`, use those instead of `GLOSSARY.md` and `GLOSSARY-MAP.md`, and if it keeps superseded ADRs, don't delete them.
+   - **Plan and implement:** go straight to the plan.
 
 Every mode ends in a plan. Choosing a mode is not approval to build: write no code until the user explicitly approves the plan. If planning changed anything in the playback, or left something undecided, say so when you ask for approval.
 
