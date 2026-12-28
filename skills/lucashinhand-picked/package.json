@@ -1,0 +1,14 @@
+{
+  "name": "picked-skills",
+  "private": true,
+  "skills": [
+    "mattpocock/skills@handoff",
+    "mattpocock/skills@grill-me",
+    "mattpocock/skills@grill-with-docs",
+    "mattpocock/skills@wait-what",
+    "mattpocock/skills@wizard",
+    "mattpocock/skills@diagnosing-bugs",
+    "mattpocock/skills@retro",
+    "mattpocock/skills@writing-for-agents"
+  ]
+}
