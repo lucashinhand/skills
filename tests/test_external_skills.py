@@ -19,7 +19,7 @@ class ExternalSkillTests(unittest.TestCase):
 
     def test_the_readme_commands_match_the_lists(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        for skill in ("setup-lucashinhand-skills", "handpicked"):
+        for skill in ("setup-lucashinhand-skills", "lucashinhand-picked"):
             by_source = {}
             for entry in listed(skill):
                 source, name = entry.split("@")

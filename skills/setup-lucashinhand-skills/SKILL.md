@@ -1,11 +1,11 @@
 ---
 name: setup-lucashinhand-skills
-description: Give the user one command that installs or updates the external skills that lucashinhand/skills depends on, globally or in the current project. Use when the user types /setup-lucashinhand-skills, when one of those skills is missing, or when /handpicked calls it.
+description: Give the user one command that installs or updates the external skills that lucashinhand/skills depends on, globally or in the current project. Use when the user types /setup-lucashinhand-skills, when one of those skills is missing, or when /lucashinhand-picked calls it.
 ---
 
 # /setup-lucashinhand-skills [global|project] [agents]
 
-`package.json` beside this file lists the external skills ours can't work without, as `<source>@<skill>`. If `/handpicked` called this, add its list to this one. Check what is installed, then give the user one command to paste. Don't run it or change any file yourself.
+`package.json` beside this file lists the external skills ours can't work without, as `<source>@<skill>`. If `/lucashinhand-picked` called this, add its list to this one. Check what is installed, then give the user one command to paste. Don't run it or change any file yourself.
 
 Use the scope and agents they named. Otherwise assume global, for `claude-code codex`, and mention that cloud sessions need project scope, because they only get what is committed.
 

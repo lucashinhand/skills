@@ -1,9 +1,9 @@
 ---
-name: handpicked
-description: Give the user one command that installs or updates Lucas's handpicked skills by other authors. Use when the user types /handpicked, or asks which external skills are recommended.
+name: lucashinhand-picked
+description: Give the user one command that installs or updates Lucas's handpicked skills by other authors. Use when the user types /lucashinhand-picked, or asks which external skills are recommended.
 ---
 
-# /handpicked [global|project] [agents]
+# /lucashinhand-picked [global|project] [agents]
 
 `package.json` beside this file lists skills by other authors that are worth having, though nothing here needs them.
 

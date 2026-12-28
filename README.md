@@ -3,7 +3,7 @@
 My agent skills for Claude Code and Codex: `pickup`, `review-plan`, `review-impl`, `consultant` and `tugboat`. Two more install skills by other authors, which stay in their authors' repositories:
 
 - **`/setup-lucashinhand-skills`:** the ones mine can't work without ([list](skills/setup-lucashinhand-skills/package.json)). `/pickup` uses them for its grillings.
-- **`/handpicked`:** the ones I like and recommend ([list](skills/handpicked/package.json)).
+- **`/lucashinhand-picked`:** the ones I like and recommend ([list](skills/lucashinhand-picked/package.json)).
 
 Both check what you have and give you the right command to run. All of these are by [Matt Pocock](https://github.com/mattpocock/skills) today. The commands below do the same by hand.
 
