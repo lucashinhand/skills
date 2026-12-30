@@ -5,7 +5,7 @@ My agent skills for Claude Code and Codex: `pickup`, `review-plan`, `review-impl
 - **`/setup-lucashinhand-skills`:** the ones mine can't work without ([list](skills/setup-lucashinhand-skills/package.json)). `/pickup` uses them for its grillings.
 - **`/lucashinhand-picked`:** the ones I like and recommend ([list](skills/lucashinhand-picked/package.json)).
 
-Both check what you have, then install or update what's needed: in the current project by default, or globally with `/setup-lucashinhand-skills global`. All of these are by [Matt Pocock](https://github.com/mattpocock/skills) today. The commands below do the same by hand.
+Both check what you have, then install or update what's needed: in the current project by default, or globally if you add `global`, as in `/lucashinhand-picked global`. All of these are by [Matt Pocock](https://github.com/mattpocock/skills) today. The commands below do the same by hand.
 
 ## Install globally
 
